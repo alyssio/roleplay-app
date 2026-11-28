@@ -2045,29 +2045,21 @@ async function migrateAvatars() {
       });
     }
 
+    // Only the persona avatar is shrunk. The chat background fills the whole
+    // screen, so it is kept at the size it was uploaded.
     const saved = await dbGet('settings', 'app');
     const avatar = saved?.persona?.avatar;
-    const background = saved?.chatBg?.data;
     const newAvatar = avatar?.length > 40000 ? await compressImageToBase64(avatar) : null;
-    const newBackground = background?.length > 40000 ? await compressImageToBase64(background) : null;
-    if (!newAvatar && !newBackground) return;
+    if (!newAvatar || newAvatar.length >= avatar.length) return;
 
     await dbWrite('settings', tx => {
       const store = tx.objectStore('settings');
       const request = store.get('app');
       request.onsuccess = () => {
         const latest = request.result;
-        if (!latest) return;
-        let changed = false;
-        if (newAvatar && newAvatar.length < avatar.length && latest.persona?.avatar === avatar) {
-          latest.persona.avatar = newAvatar;
-          changed = true;
-        }
-        if (newBackground && newBackground.length < background.length && latest.chatBg?.data === background) {
-          latest.chatBg.data = newBackground;
-          changed = true;
-        }
-        if (changed) store.put(latest);
+        if (latest?.persona?.avatar !== avatar) return;
+        latest.persona.avatar = newAvatar;
+        store.put(latest);
       };
     });
   } catch { /* migration is best-effort */ }
