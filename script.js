@@ -154,6 +154,8 @@ async function persistChatMessages(chat, messages) {
 
   chat.messages = messages;
   chatCounts?.set(chat.id, messages.filter(msg => msg.role === 'assistant').length);
+  noteChatActivity(chat.id, messages);
+  characterOrderStale = true;
   updateCharacterCounts();
 }
 
@@ -612,12 +614,40 @@ function scheduleAutoSave() {
 // HOME SCREEN — CHARACTER LIST
 // ─────────────────────────────────────────────
 let chatCounts = null;
+const chatLastActive = new Map(); // charId -> when you last chatted (ms)
+let characterOrderStale = false;  // re-sort My Characters when you go back home
+
+// When you last chatted: the newest message time, once you've sent at least
+// one message (an untouched opening message doesn't count).
+function lastChatTime(messages = []) {
+  if (!messages.some(msg => msg.role === 'user')) return 0;
+  return messages.reduce((latest, msg) => Math.max(latest, msg.timestamp || 0), 0);
+}
+
+function noteChatActivity(chatId, messages) {
+  const time = lastChatTime(messages);
+  if (time) chatLastActive.set(chatId, time);
+  else chatLastActive.delete(chatId);
+}
+
+function timeAgo(ts) {
+  const mins = Math.floor((Date.now() - ts) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return 'yesterday';
+  if (days < 7) return `${days}d ago`;
+  return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
 
 async function loadCharacters() {
   characters = await dbGetAll('characters');
   renderCharacterGrid();
   if (!characters.length) {
     chatCounts = new Map();
+    chatLastActive.clear();
     return;
   }
 
@@ -627,7 +657,11 @@ async function loadCharacters() {
       chatCounts = new Map(chats.map(chat => [
         chat.id, (chat.messages || []).filter(msg => msg.role === 'assistant').length,
       ]));
-      updateCharacterCounts();
+      chatLastActive.clear();
+      chats.forEach(chat => noteChatActivity(chat.id, chat.messages || []));
+      // Re-draw so the list is in most-recent-first order
+      if (chatLastActive.size) renderCharacterGrid();
+      else updateCharacterCounts();
     } catch (err) {
       console.error('Unable to load chat counts.', err);
     }
@@ -639,7 +673,9 @@ async function loadCharacters() {
 function characterCountText(charId) {
   if (!chatCounts) return 'Loading…';
   const count = chatCounts.get(charId) || 0;
-  return count === 0 ? 'No messages yet' : `${count} message${count === 1 ? '' : 's'}`;
+  const text = count === 0 ? 'No messages yet' : `${count} message${count === 1 ? '' : 's'}`;
+  const lastChatted = chatLastActive.get(charId);
+  return lastChatted ? `${text} · ${timeAgo(lastChatted)}` : text;
 }
 
 function updateCharacterCounts() {
@@ -696,6 +732,7 @@ function addSwipe(wrap, row) {
 }
 
 function openCharSheet() {
+  updateCharacterCounts(); // refresh the "2h ago" times
   document.getElementById('char-sheet').classList.add('open');
   document.getElementById('char-sheet-backdrop').classList.add('open');
   document.getElementById('btn-open-chars').setAttribute('aria-expanded', 'true');
@@ -724,7 +761,9 @@ function placeCharacterSearch() {
 
 function renderCharacterGrid() {
   const query = document.getElementById('search-input').value.trim().toLowerCase();
-  const list = characters.filter(char => char.name.toLowerCase().includes(query));
+  // Most recently chatted first; never-chatted keep their original order at the end
+  const list = characters.filter(char => char.name.toLowerCase().includes(query))
+    .sort((a, b) => (chatLastActive.get(b.id) || 0) - (chatLastActive.get(a.id) || 0));
   const sheetList = document.getElementById('char-sheet-list');
   const cardGrid  = document.getElementById('character-grid');
   const empty     = document.getElementById('empty-state');
@@ -1220,6 +1259,10 @@ function leaveChat({ restoreList = false } = {}) {
   sessionStorage.removeItem('activeChat');
   setupMusicPlayer(null);
   document.getElementById('messages-container').replaceChildren();
+  if (characterOrderStale) {
+    characterOrderStale = false;
+    renderCharacterGrid();
+  }
   showScreen('home-screen');
   if (restoreList && previousId && mobileQuery.matches) {
     openCharSheet();
