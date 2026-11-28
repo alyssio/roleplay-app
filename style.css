@@ -815,6 +815,10 @@ button.char-row-name {
   border-bottom-left-radius: var(--radius-sm);
   border: 1px solid var(--border);
 }
+/* *actions* render as italics */
+.msg-bubble em { font-style: italic; }
+.message-row.char .msg-bubble em { color: #cfcfcf; }
+.message-row.user .msg-bubble em { color: rgba(255, 255, 255, 0.88); }
 
 .msg-time {
   font-size: 11px;

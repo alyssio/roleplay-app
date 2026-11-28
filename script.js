@@ -228,14 +228,30 @@ function renderMessageContent(text, el) {
   if (last < filled.length) appendWithDialogue(el, filled.slice(last));
 }
 
-// Append text to element, bolding any quoted dialogue ("...")
+// Append text to element: *actions* in italics and **emphasis** in bold
+// (asterisks hidden), with quoted dialogue bolded inside either. Display only;
+// the stored message keeps its asterisks.
 function appendWithDialogue(el, text) {
-  const dialogueRe = /"([^"]+)"/g;
+  const actionRe = /\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/g;
+  let last = 0, match;
+  while ((match = actionRe.exec(text)) !== null) {
+    if (match.index > last) appendDialogue(el, text.slice(last, match.index));
+    const styled = document.createElement(match[1] !== undefined ? 'strong' : 'em');
+    appendDialogue(styled, match[1] ?? match[2]);
+    el.appendChild(styled);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) appendDialogue(el, text.slice(last));
+}
+
+// Append text to element, bolding quoted dialogue ("..." or \u201C...\u201D)
+function appendDialogue(el, text) {
+  const dialogueRe = /"([^"]+)"|\u201C([^\u201D]+)\u201D/g;
   let last = 0, match;
   while ((match = dialogueRe.exec(text)) !== null) {
     if (match.index > last) el.appendChild(document.createTextNode(text.slice(last, match.index)));
     const bold = document.createElement('strong');
-    bold.textContent = `\u201C${match[1]}\u201D`;
+    bold.textContent = `\u201C${match[1] ?? match[2]}\u201D`;
     el.appendChild(bold);
     last = match.index + match[0].length;
   }
