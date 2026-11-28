@@ -2996,7 +2996,7 @@ let dailyLoading     = false;
 let seenDiscoverPaths = new Set(); // accumulates across pages so bots never repeat
 
 // Discover pages are slices of one filtered, de-duplicated pool (in Chub's
-// rating_count order, J.AI interleaved), so every page except the last is full
+// most-ratings-first order (Chub field ratingCount), J.AI interleaved), so every page except the last is full
 // and going back always shows the same cards.
 // ▼▼ Cards shown per Discover page. Change this number to show more or fewer. ▼▼
 const DISCOVER_PAGE_SIZE   = 6;
@@ -3416,10 +3416,10 @@ function showBrowseProfile(node) {
   nameEl.textContent = node.name || 'Unknown';
   profile.appendChild(nameEl);
 
-  if (node.rating_count) {
+  if (node.ratingCount) {
     const ratingEl = document.createElement('div');
     ratingEl.className = 'bprofile-rating';
-    ratingEl.textContent = `${Math.round((node.rating || 0) * 10) / 10}★  ${node.rating_count.toLocaleString()} ratings`;
+    ratingEl.textContent = `${Math.round((node.rating || 0) * 10) / 10}★  ${node.ratingCount.toLocaleString()} ratings`;
     profile.appendChild(ratingEl);
   }
 
@@ -3674,10 +3674,10 @@ function renderDiscoverGrid(nodes, grid) {
     imgWrap.appendChild(img);
     imgWrap.appendChild(fallback);
 
-    if (node.rating_count) {
+    if (node.ratingCount) {
       const badge = document.createElement('span');
       badge.className = 'discover-card-rating';
-      const c = node.rating_count;
+      const c = node.ratingCount;
       badge.textContent = c >= 1000 ? `${(c / 1000).toFixed(1)}k` : c;
       imgWrap.appendChild(badge);
     }
