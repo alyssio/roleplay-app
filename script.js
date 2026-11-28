@@ -1408,11 +1408,12 @@ function createMessageEl(msg, index) {
   delBtn.addEventListener('click', () => deleteMessage(index));
   actions.appendChild(delBtn);
 
+  // Edit button — user messages are resent, bot replies are saved as edited
+  const editBtn = makeActionBtn('Edit', `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`);
+  editBtn.addEventListener('click', () => openEditMessage(index));
+  actions.appendChild(editBtn);
+
   if (isUser) {
-    // Edit button — user messages only
-    const editBtn = makeActionBtn('Edit', `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`);
-    editBtn.addEventListener('click', () => openEditMessage(index));
-    actions.appendChild(editBtn);
     if (isLast) {
       const retryBtn = makeActionBtn('Retry reply', '', 'msg-response-action');
       retryBtn.addEventListener('click', retryChatReply);
@@ -1840,14 +1841,17 @@ function updateChatControls() {
 // ─────────────────────────────────────────────
 // CHAT — MESSAGE ACTIONS
 // ─────────────────────────────────────────────
-async function saveChatHistory(chat, messages) {
+async function saveChatHistory(chat, messages, { keepScroll = false } = {}) {
   busyChat = chat;
   updateChatControls();
   try {
     await persistChatMessages(chat, messages);
     if (currentChat === chat) {
+      const container = document.getElementById('messages-container');
+      const scrollTop = container.scrollTop;
       renderMessages();
-      scrollToBottom();
+      if (keepScroll) container.scrollTop = scrollTop;
+      else scrollToBottom();
     }
     return true;
   } catch (err) {
@@ -1873,6 +1877,8 @@ function openEditMessage(index) {
   editMsgIndex = index;
   const msg = currentChat.messages[index];
   document.getElementById('edit-msg-input').value = msg.content;
+  document.getElementById('btn-save-edit-msg').textContent =
+    msg.role === 'assistant' ? 'Save' : 'Save & Resend';
   document.getElementById('edit-msg-backdrop').classList.add('open');
 }
 
@@ -1881,7 +1887,31 @@ function closeEditMessage() {
   editMsgIndex = null;
 }
 
+// Bot replies are edited in place: the new text replaces the stored reply,
+// so every later request sends the edited version as chat history.
+async function saveEditedReply() {
+  if (busyChat || !currentChat || deletingCharacterId === currentChat.id) return;
+  const newContent = document.getElementById('edit-msg-input').value.trim();
+  if (!newContent) { toast('Message cannot be empty.', 'error'); return; }
+
+  const chat = currentChat;
+  const index = editMsgIndex;
+  closeEditMessage();
+  if (chat.messages[index].content === newContent) return;
+  const messages = chat.messages.map((msg, i) => i === index ? { ...msg, content: newContent } : msg);
+  if (await saveChatHistory(chat, messages, { keepScroll: true })) {
+    toast('Reply updated.', 'success');
+  } else if (currentChat === chat && editMsgIndex === null) {
+    openEditMessage(index);
+    document.getElementById('edit-msg-input').value = newContent;
+  }
+}
+
 async function saveEditMessage() {
+  if (editMsgIndex !== null && currentChat?.messages[editMsgIndex]?.role === 'assistant') {
+    await saveEditedReply();
+    return;
+  }
   if (editMsgIndex === null || !canRequestChatReply({ showSettings: false })) return;
   const input = document.getElementById('edit-msg-input');
   const newContent = input.value.trim();
