@@ -3696,25 +3696,52 @@ async function goToDiscoverPage(page) {
   if (dailyLoading) return; // ignore clicks while a page is still loading
   dailyPage = page;
   await loadDailyDiscovery();
+  scrollToDiscoverHeading();
+}
+
+// Bring the "Discover 🌸" heading to the top of the home screen
+function scrollToDiscoverHeading() {
+  const main    = document.getElementById('home-main');
+  const heading = document.querySelector('#daily-discovery .discover-header');
+  if (!main || !heading) return;
+  const top = heading.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - 8;
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  main.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? 'auto' : 'smooth' });
 }
 
 async function hideDiscoverBot(fullPath, cardEl) {
   cardEl.classList.add('discover-card-hiding');
-  cardEl.addEventListener('animationend', () => cardEl.remove());
+  // Fallback timer: with reduced motion the fade (and animationend) never runs
+  const faded = new Promise(resolve => {
+    cardEl.addEventListener('animationend', resolve, { once: true });
+    setTimeout(resolve, 400);
+  });
   const hidden = await getHiddenBots();
   hidden.add(fullPath);
-  await saveHiddenBots(hidden);
+  const saving = saveHiddenBots(hidden); // saves locally right away, then syncs
+  await faded;
+  cardEl.remove();
+  // Redraw the page from the pool so the next card fills the gap
+  await loadDailyDiscovery({ quiet: true, hiddenBots: hidden });
+  await saving;
 }
 
-async function loadDailyDiscovery() {
-  if (dailyLoading) return;
+let discoverRefillQueued = false;
+
+// quiet: redraw without the "Loading…" placeholder, keeping the current cards
+// if something fails (used after hiding a card).
+async function loadDailyDiscovery({ quiet = false, hiddenBots: knownHidden = null } = {}) {
+  if (dailyLoading) {
+    if (quiet) discoverRefillQueued = true; // refill once the current load finishes
+    return;
+  }
   dailyLoading = true;
 
   const grid = document.getElementById('discover-grid');
-  grid.innerHTML = '<div class="browse-loading">Loading…</div>';
+  if (!quiet) grid.innerHTML = '<div class="browse-loading">Loading…</div>';
 
   try {
-    const hiddenBots = await getHiddenBots();
+    const hiddenBots = knownHidden || await getHiddenBots();
     // Drop cards hidden since they were pooled (✕ hide, KV sync, avatar check)
     const genderCache = getVisionConfig() ? getAvatarGenderCache() : {};
     discoverPool = discoverPool.filter(n => !hiddenBots.has(n.fullPath)
@@ -3740,10 +3767,14 @@ async function loadDailyDiscovery() {
     const error = document.createElement('div');
     error.className = 'browse-empty';
     error.textContent = `Couldn't load discoveries. ${err.message}`;
-    grid.replaceChildren(error);
+    if (!quiet) grid.replaceChildren(error);
   }
 
   dailyLoading = false;
+  if (discoverRefillQueued) {
+    discoverRefillQueued = false;
+    await loadDailyDiscovery({ quiet: true });
+  }
 }
 
 function renderDiscoverGrid(nodes, grid) {
