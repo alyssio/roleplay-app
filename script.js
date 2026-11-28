@@ -3956,6 +3956,8 @@ async function importChubChar(fullPath, name, btn) {
     }
 
     toast(`Imported "${charName}" — review and save! 🌸`, 'success');
+    btn.disabled    = false;
+    btn.textContent = 'Imported ✓';
   } catch (err) {
     toast('Import failed: ' + err.message, 'error');
     btn.disabled    = false;
