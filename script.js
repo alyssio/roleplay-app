@@ -876,6 +876,7 @@ function saveCharDraft() {
       opening:     document.getElementById('char-opening').value,
       spotify:     document.getElementById('char-spotify').value,
       avatar:      charAvatarData,
+      tags:        pendingJaiTags,
     }));
   } catch { /* quota exceeded — skip avatar */ }
 }
@@ -892,6 +893,7 @@ function restoreCharDraft() {
     if (draft.personality != null) document.getElementById('char-personality').value = draft.personality;
     if (draft.opening     != null) document.getElementById('char-opening').value     = draft.opening;
     if (draft.spotify)     loadSpotifyField(draft.spotify);
+    if (Array.isArray(draft.tags)) pendingJaiTags = draft.tags;
     if (draft.avatar)      {
       charAvatarData = draft.avatar;
       renderAvatarPreview(document.getElementById('char-avatar-preview'), charAvatarData, draft.name || '');
@@ -987,14 +989,17 @@ async function saveCharacter() {
   const isNew = !editingCharId;
 
   const spotifyUrl = document.getElementById('char-spotify').value.trim();
+  // Editing keeps everything the form doesn't show (such as tags).
+  const existing = isNew ? null : characters.find(c => c.id === editingCharId);
   const char = {
+    ...existing,
     id:             editingCharId || generateId(),
     name,
     avatar:         charAvatarData,
     personality,
     openingMessage: openingMsg,
     spotifyUrl:     spotifyUrl || null,
-    tags:           pendingJaiTags.length ? pendingJaiTags : undefined,
+    tags:           pendingJaiTags.length ? pendingJaiTags : existing?.tags,
   };
   pendingJaiTags = [];
 
@@ -3986,7 +3991,6 @@ async function importJaiChar(_id, name, avatarUrl, description, btn) {
       const jaiUrl = `https://janitorai.com/hampter/characters/${_id}`;
       const detail = await fetch(`${WORKER_BASE}?url=${encodeURIComponent(jaiUrl)}`).then(r => r.json());
       jaiTags        = (detail.tags || []).map(t => t.slug).filter(Boolean);
-      pendingJaiTags = jaiTags;
       if (detail.showdefinition === true) {
         personality = detail.personality || '';
         opening     = detail.first_message || '';
@@ -3998,6 +4002,7 @@ async function importJaiChar(_id, name, avatarUrl, description, btn) {
 
     closeBrowse();
     openCharModal();
+    pendingJaiTags = jaiTags; // after openCharModal(), which clears it
     document.getElementById('char-name').value        = name || '';
     document.getElementById('char-personality').value = personality;
     document.getElementById('char-opening').value     = opening;
