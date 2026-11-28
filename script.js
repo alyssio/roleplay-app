@@ -2580,7 +2580,6 @@ async function init() {
   // Re-load discover if screen crosses the mobile/PC boundary (e.g. browser resize, DevTools)
   mobileQuery.addEventListener('change', () => {
     placeCharacterSearch();
-    dailyLoading = false;
     loadDailyDiscovery();
   });
 
@@ -2995,11 +2994,33 @@ let browseQuery   = '';
 let browseLoading = false;
 let browseHasMore = false;
 let browseNodes   = [];
+let browseMerger     = null;  // per-tag Chub searches for the empty-search view
+let browseMergerNsfw = null;
+let browseMerged     = [];    // characters merged so far, in rating order
 
 let dailyPage        = 1;
 let dailyHasMore     = false;
 let dailyLoading     = false;
 let seenDiscoverPaths = new Set(); // accumulates across pages so bots never repeat
+
+// Discover pages are slices of one filtered, de-duplicated pool (in Chub's
+// rating_count order, J.AI interleaved), so every page except the last is full
+// and going back always shows the same cards.
+// ▼▼ Cards shown per Discover page. Change this number to show more or fewer. ▼▼
+const DISCOVER_PAGE_SIZE   = 6;
+const DISCOVER_MAX_FETCHES = 20; // Chub requests allowed per page load
+let discoverPool     = [];
+let discoverMerger   = null;  // per-tag Chub searches feeding the pool
+let discoverChubDone = false; // Chub has no more results
+let discoverJaiQueue = null;  // J.AI cards not yet merged into the pool
+
+// Chub only returns characters that have EVERY tag in a `tags` list, so
+// "has ANY of these tags" is done by searching each tag on its own and
+// merging the results in rating order (see makeChubTagMerger).
+const CHUB_MLM_TAGS       = ['gay', 'yaoi', 'bl', 'mlm', 'bara', 'male', 'm/m', 'boys love', 'gay nsfw', 'gay sex', 'slash'];
+const CHUB_FALLBACK_TAGS  = ['male']; // only shown once every other tag's characters have been shown
+const CHUB_EXCLUDE_TAGS   = 'female,lesbian,yuri,futanari,futa,girl,woman,catgirl,shemale,sissy,femboy,straight,hetero,wlw,sapphic';
+const CHUB_TAG_FETCH_SIZE = 40; // characters requested per tag per request
 
 let _jaiCache   = null;
 let _jaiCacheAt = 0;
@@ -3053,15 +3074,6 @@ function isDeadDove(topics = []) {
   return DEAD_DOVE_TAGS.some(tag => lower.some(t => t === tag || t.includes(tag)));
 }
 
-function getDailyStartPage() {
-  const dateStr = new Date().toISOString().slice(0, 10); // "2026-03-14"
-  let hash = 0;
-  for (let i = 0; i < dateStr.length; i++) {
-    hash = (hash * 31 + dateStr.charCodeAt(i)) & 0xffffffff;
-  }
-  return (Math.abs(hash) % 10) + 1; // pages 1–10
-}
-
 async function chubFetch(path) {
   const proxyUrl = `${CHUB_PROXY}${encodeURIComponent(CHUB_API + path)}`;
   const res = await fetch(proxyUrl);
@@ -3070,6 +3082,70 @@ async function chubFetch(path) {
     throw new Error(`${res.status} — ${body.slice(0, 300) || 'no details'}`);
   }
   return res.json();
+}
+
+// Merges one Chub search per tag in CHUB_MLM_TAGS into a single stream, each
+// character once: first everything from the gay/mlm tags (most ratings first),
+// then the CHUB_FALLBACK_TAGS (most ratings first). A tag's next page is only
+// downloaded when that tag has no characters left waiting to be merged.
+function makeChubTagMerger(baseParams, seen = new Set()) {
+  const cursors = CHUB_MLM_TAGS.map(tag => ({ tag, tier: CHUB_FALLBACK_TAGS.includes(tag) ? 1 : 0, page: 0, done: false, fails: 0, queue: [] }));
+  const merger = {
+    error: null,
+    get done() { return cursors.every(c => c.done && !c.queue.length); },
+    // Next unseen character, or null when Chub is out of results, the request
+    // budget ({ left: n }) is used up, or a request failed (retried next call).
+    async next(budget) {
+      for (;;) {
+        // Work on the first tier that still has characters to give
+        const live = cursors.filter(c => !c.done || c.queue.length);
+        if (!live.length) return null;
+        const tier   = Math.min(...live.map(c => c.tier));
+        const active = live.filter(c => c.tier === tier);
+        const empty  = active.filter(c => !c.done && !c.queue.length);
+        if (empty.length) {
+          if (budget.left < empty.length) return null;
+          budget.left -= empty.length;
+          const results = await Promise.allSettled(empty.map(c => chubFetch(`/search?${new URLSearchParams({
+            ...baseParams,
+            page:         c.page + 1,
+            page_size:    CHUB_TAG_FETCH_SIZE,
+            sort:         'rating_count',
+            tags:         c.tag,
+            exclude_tags: CHUB_EXCLUDE_TAGS,
+          })}`)));
+          let failed = false;
+          results.forEach((r, i) => {
+            const c = empty[i];
+            if (r.status === 'rejected') {
+              merger.error = r.reason;
+              failed = true;
+              if (++c.fails >= 3) c.done = true; // give up on a tag that keeps failing
+              return;
+            }
+            const inner = r.value.data || r.value;
+            const nodes = inner.nodes || inner.results || [];
+            c.page++;
+            c.fails = 0;
+            c.queue.push(...nodes);
+            if (nodes.length < CHUB_TAG_FETCH_SIZE) c.done = true; // short page = last page
+          });
+          if (failed) return null;
+        }
+        // Only merge once every unfinished tag has a head, so the order stays correct
+        let best = null;
+        for (const c of active) {
+          if (c.queue.length && (!best || (c.queue[0].ratingCount || 0) > (best.queue[0].ratingCount || 0))) best = c;
+        }
+        if (!best) return null;
+        const node = best.queue.shift();
+        if (seen.has(node.fullPath)) continue; // same character under another tag
+        seen.add(node.fullPath);
+        return node;
+      }
+    },
+  };
+  return merger;
 }
 
 function openBrowse() {
@@ -3094,6 +3170,7 @@ function closeBrowse() {
 async function browseSearch() {
   browseQuery = document.getElementById('browse-search-input').value.trim();
   browsePage  = 1;
+  browseMerger = null; // new search = fresh tag results
   await loadBrowsePage();
 }
 
@@ -3107,23 +3184,40 @@ async function loadBrowsePage() {
 
   try {
     const nsfwChecked = document.getElementById('browse-nsfw')?.checked ?? true;
-    const params = new URLSearchParams({
-      page:         browsePage,
-      page_size:    100,
-      content_type: 'characters',
-      nsfw:         nsfwChecked ? 'true' : 'false',
-      sort:         'rating_count',
-    });
-    if (browseQuery) params.set('search', browseQuery);
-    // Bias API results toward male/gay characters before post-filtering
-    if (!browseQuery) params.set('tags', 'gay,yaoi,bl,mlm,bara,male,m/m,boys love,gay nsfw,gay sex,slash');
-    // Exclude female/adjacent tags server-side so they never come back
-    params.set('exclude_tags', 'female,lesbian,yuri,futanari,futa,girl,woman,catgirl,shemale,sissy,femboy,straight,hetero,wlw,sapphic');
+    let rawNodes;
+    if (browseQuery) {
+      const params = new URLSearchParams({
+        page:         browsePage,
+        page_size:    100,
+        content_type: 'characters',
+        nsfw:         nsfwChecked ? 'true' : 'false',
+        sort:         'rating_count',
+      });
+      params.set('search', browseQuery);
+      // Exclude female/adjacent tags server-side so they never come back
+      params.set('exclude_tags', 'female,lesbian,yuri,futanari,futa,girl,woman,catgirl,shemale,sissy,femboy,straight,hetero,wlw,sapphic');
 
-    const data     = await chubFetch(`/search?${params}`);
-    const inner    = data.data || data;
-    const rawNodes = inner.nodes || inner.results || [];
-    browseHasMore  = rawNodes.length > 0;
+      const data     = await chubFetch(`/search?${params}`);
+      const inner    = data.data || data;
+      rawNodes       = inner.nodes || inner.results || [];
+      browseHasMore  = rawNodes.length > 0;
+    } else {
+      // No search: characters with ANY of the male/gay tags, 100 per page, most ratings first
+      if (!browseMerger || browseMergerNsfw !== nsfwChecked) {
+        browseMerger     = makeChubTagMerger({ content_type: 'characters', nsfw: nsfwChecked ? 'true' : 'false' });
+        browseMergerNsfw = nsfwChecked;
+        browseMerged     = [];
+      }
+      const budget = { left: 20 };
+      while (browseMerged.length <= browsePage * 100) {
+        const node = await browseMerger.next(budget);
+        if (!node) break;
+        browseMerged.push(node);
+      }
+      if (!browseMerged.length && browseMerger.error) throw browseMerger.error;
+      rawNodes      = browseMerged.slice((browsePage - 1) * 100, browsePage * 100);
+      browseHasMore = browseMerged.length > browsePage * 100 || !browseMerger.done;
+    }
     const nodes = rawNodes.filter(n => {
       const topics = (n.topics || []).map(t => t.toLowerCase());
       const nameDesc = `${n.name || ''} ${n.tagline || ''} ${n.description || ''}`.toLowerCase();
@@ -3452,22 +3546,56 @@ async function saveHiddenBots(hiddenSet) {
 
 
 function loadDiscoverState() {
-  const today = new Date().toISOString().slice(0, 10);
+  // Every visit starts on page 1. Older versions saved a page number here
+  // (often 30 after the auto-skip below ran away), so throw it out.
+  dailyPage         = 1;
   seenDiscoverPaths = new Set(); // fresh session = fresh slate
-  try {
-    const saved = JSON.parse(localStorage.getItem('discover-state') || 'null');
-    if (saved && saved.date === today) {
-      dailyPage = saved.page || getDailyStartPage();
-    } else {
-      dailyPage = getDailyStartPage();
-      saveDiscoverState();
-    }
-  } catch { dailyPage = getDailyStartPage(); }
+  discoverPool      = [];
+  discoverMerger    = null;
+  discoverChubDone  = false;
+  discoverJaiQueue  = null;
+  try { localStorage.removeItem('discover-state'); } catch {}
 }
 
-function saveDiscoverState() {
-  const today = new Date().toISOString().slice(0, 10);
-  localStorage.setItem('discover-state', JSON.stringify({ date: today, page: dailyPage }));
+function discoverFilterNode(n, hiddenBots) {
+  if (hiddenBots.has(n.fullPath)) return false;
+  const topics     = (n.topics || []).map(t => t.toLowerCase());
+  const nameDesc   = `${n.name || ''} ${n.tagline || ''} ${n.description || ''}`.toLowerCase();
+  const nameTag    = `${n.name || ''} ${n.tagline || ''}`.toLowerCase();
+  const blockedTag  = CHUB_BLOCK_TOPICS.some(b => topics.includes(b));
+  const blockedText = CHUB_BLOCK_TEXT.some(b => nameDesc.includes(b));
+  const blockedWord = /\b(girl|woman|women|she\/her)\b/.test(nameDesc) || /\b(she|her)\b/.test(nameTag);
+  const blockedDove = ['zoophilia','bestiality','beastiality','with animals','animal sex','feral'].some(b => nameDesc.includes(b));
+  return !blockedTag && !blockedText && !blockedWord && !blockedDove && !isDeadDove(n.topics || []);
+}
+
+// Pull characters into the pool until it holds `target` cards or Chub runs out.
+async function fillDiscoverPool(target, hiddenBots) {
+  if (!discoverJaiQueue) {
+    const jai = await fetchJaiChars().catch(() => []);
+    discoverJaiQueue = jai.filter(n => discoverFilterNode(n, hiddenBots));
+  }
+  // seenDiscoverPaths: bots never repeat across pages or tags
+  if (!discoverMerger) discoverMerger = makeChubTagMerger({ content_type: 'characters', nsfw: 'true' }, seenDiscoverPaths);
+  const budget = { left: DISCOVER_MAX_FETCHES };
+  while (discoverPool.length < target) {
+    const node = await discoverMerger.next(budget);
+    if (!node) break;
+    if (!discoverFilterNode(node, hiddenBots)) continue;
+    // Mix in a J.AI card every 6th slot (positions 3, 9, 15, …)
+    if (discoverPool.length % 6 === 3 && discoverJaiQueue.length) discoverPool.push(discoverJaiQueue.shift());
+    discoverPool.push(node);
+  }
+  discoverChubDone = discoverMerger.done;
+  // Chub is exhausted: whatever J.AI cards are left go at the end
+  if (discoverChubDone && discoverJaiQueue.length) discoverPool.push(...discoverJaiQueue.splice(0));
+  if (!discoverPool.length && discoverMerger.error) throw discoverMerger.error;
+}
+
+async function goToDiscoverPage(page) {
+  if (dailyLoading) return; // ignore clicks while a page is still loading
+  dailyPage = page;
+  await loadDailyDiscovery();
 }
 
 async function hideDiscoverBot(fullPath, cardEl) {
@@ -3481,68 +3609,30 @@ async function hideDiscoverBot(fullPath, cardEl) {
 async function loadDailyDiscovery() {
   if (dailyLoading) return;
   dailyLoading = true;
-  saveDiscoverState();
 
   const grid = document.getElementById('discover-grid');
-  const pag  = document.getElementById('discover-pagination');
   grid.innerHTML = '<div class="browse-loading">Loading…</div>';
 
   try {
-    const params = new URLSearchParams({
-      page:         dailyPage,
-      page_size:    40,
-      content_type: 'characters',
-      nsfw:         'true',
-      sort:         'rating_count',
-    });
-    params.set('tags', 'gay,yaoi,bl,mlm,bara,male,m/m,boys love,gay nsfw,gay sex,slash');
-    params.set('exclude_tags', 'female,lesbian,yuri,futanari,futa,girl,woman,catgirl,shemale,sissy,femboy,straight,hetero,wlw,sapphic');
-
-    const [chubData, jaiResult] = await Promise.allSettled([
-      chubFetch(`/search?${params}`),
-      fetchJaiChars(),
-    ]);
-
-    const inner    = chubData.status === 'fulfilled' ? (chubData.value.data || chubData.value) : {};
-    const rawNodes = inner.nodes || inner.results || [];
-    const jaiNodes = jaiResult.status === 'fulfilled' ? jaiResult.value : [];
-    dailyHasMore   = rawNodes.length > 0 || jaiNodes.length > 0;
-
     const hiddenBots = await getHiddenBots();
+    // Drop cards hidden since they were pooled (✕ hide, KV sync, avatar check)
+    const genderCache = getVisionConfig() ? getAvatarGenderCache() : {};
+    discoverPool = discoverPool.filter(n => !hiddenBots.has(n.fullPath)
+      && genderCache[n._jai ? (n._jaiAvatar || '') : `https://avatars.charhub.io/avatars/${n.fullPath}/chara_card_v2.png`] !== 'f');
 
-    const filterNode = n => {
-      if (hiddenBots.has(n.fullPath)) return false;
-      const topics     = (n.topics || []).map(t => t.toLowerCase());
-      const nameDesc   = `${n.name || ''} ${n.tagline || ''} ${n.description || ''}`.toLowerCase();
-      const nameTag    = `${n.name || ''} ${n.tagline || ''}`.toLowerCase();
-      const blockedTag  = CHUB_BLOCK_TOPICS.some(b => topics.includes(b));
-      const blockedText = CHUB_BLOCK_TEXT.some(b => nameDesc.includes(b));
-      const blockedWord = /\b(girl|woman|women|she\/her)\b/.test(nameDesc) || /\b(she|her)\b/.test(nameTag);
-      const blockedDove = ['zoophilia','bestiality','beastiality','with animals','animal sex','feral'].some(b => nameDesc.includes(b));
-      return !blockedTag && !blockedText && !blockedWord && !blockedDove && !isDeadDove(n.topics || []);
-    };
+    const page = Number.isInteger(dailyPage) && dailyPage >= 1 ? dailyPage : 1;
+    // One extra card tells us whether a next page exists
+    await fillDiscoverPool(page * DISCOVER_PAGE_SIZE + 1, hiddenBots);
 
-    // Accumulate seen paths so bots never repeat across pages
-    const allNodes = rawNodes.filter(filterNode).filter(n => {
-      if (seenDiscoverPaths.has(n.fullPath)) return false;
-      seenDiscoverPaths.add(n.fullPath);
-      return true;
-    });
-    // J.AI: only show cards not yet seen; no wrapping
-    const filteredJai = jaiNodes.filter(filterNode).filter(n => !seenDiscoverPaths.has(n.fullPath));
-    if (filteredJai.length) {
-      const jaiSlice = filteredJai.slice(0, 6);
-      jaiSlice.forEach(n => seenDiscoverPaths.add(n.fullPath));
-      jaiSlice.forEach((c, i) => allNodes.splice(Math.min(i * 6 + 3, allNodes.length), 0, c));
-    }
-    const nodes = allNodes;
-
-    if (!nodes.length && dailyHasMore && dailyPage < 30) {
-      dailyPage++;
-      saveDiscoverState();
-      dailyLoading = false;
-      return loadDailyDiscovery();
-    }
+    // A partial page is only the last page once Chub has nothing more to give
+    const lastPage = Math.max(1, discoverChubDone
+      ? Math.ceil(discoverPool.length / DISCOVER_PAGE_SIZE)
+      : Math.floor(discoverPool.length / DISCOVER_PAGE_SIZE));
+    dailyPage    = Math.min(page, lastPage);
+    // More pages exist if the pool already has them or Chub still has results to give
+    dailyHasMore = discoverPool.length > dailyPage * DISCOVER_PAGE_SIZE || !discoverChubDone;
+    const start  = (dailyPage - 1) * DISCOVER_PAGE_SIZE;
+    const nodes  = discoverPool.slice(start, start + DISCOVER_PAGE_SIZE);
 
     renderDiscoverGrid(nodes, grid);
     renderDiscoverPagination();
@@ -3685,7 +3775,7 @@ function renderDiscoverPagination() {
   prevBtn.textContent = '← Prev';
   prevBtn.disabled = dailyPage <= 1;
   prevBtn.addEventListener('click', async () => {
-    if (dailyPage > 1) { dailyPage--; await loadDailyDiscovery(); }
+    if (dailyPage > 1) await goToDiscoverPage(dailyPage - 1);
   });
 
   const info = document.createElement('span');
@@ -3698,8 +3788,8 @@ function renderDiscoverPagination() {
       // Native prompt avoids keyboard layout shift on mobile
       const raw = window.prompt('Jump to page:', dailyPage);
       if (raw === null) return;
-      const val = parseInt(raw);
-      if (val >= 1) { dailyPage = val; await loadDailyDiscovery(); }
+      const val = parseInt(raw, 10);
+      if (val >= 1) await goToDiscoverPage(val);
       return;
     }
     const input = document.createElement('input');
@@ -3710,8 +3800,8 @@ function renderDiscoverPagination() {
     info.replaceWith(input);
     input.select();
     const go = async () => {
-      const val = parseInt(input.value);
-      if (val >= 1) { dailyPage = val; await loadDailyDiscovery(); }
+      const val = parseInt(input.value, 10);
+      if (val >= 1) await goToDiscoverPage(val);
       else input.replaceWith(info);
     };
     input.addEventListener('keydown', (e) => {
@@ -3726,7 +3816,7 @@ function renderDiscoverPagination() {
   nextBtn.textContent = 'Next →';
   nextBtn.disabled = !dailyHasMore;
   nextBtn.addEventListener('click', async () => {
-    if (dailyHasMore) { dailyPage++; await loadDailyDiscovery(); }
+    if (dailyHasMore) await goToDiscoverPage(dailyPage + 1);
   });
 
   el.appendChild(prevBtn);
@@ -3737,10 +3827,10 @@ function renderDiscoverPagination() {
   bottom.innerHTML = '';
   bottom.appendChild(el.cloneNode(true));
   bottom.querySelectorAll('button')[0]?.addEventListener('click', async () => {
-    if (dailyPage > 1) { dailyPage--; await loadDailyDiscovery(); }
+    if (dailyPage > 1) await goToDiscoverPage(dailyPage - 1);
   });
   bottom.querySelectorAll('button')[1]?.addEventListener('click', async () => {
-    if (dailyHasMore) { dailyPage++; await loadDailyDiscovery(); }
+    if (dailyHasMore) await goToDiscoverPage(dailyPage + 1);
   });
 }
 
