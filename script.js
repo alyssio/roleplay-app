@@ -168,7 +168,20 @@ let busyChat = null;
 let deletingCharacterId = null;
 let streamingRow = null;
 let chatNavigation = 0;
-const chatDrafts = new Map();
+// Unsent chat text per character, kept in localStorage so it survives a
+// reload or the phone browser dropping the tab.
+const CHAT_DRAFTS_KEY = 'rp-chat-drafts';
+const chatDrafts = new Map((() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CHAT_DRAFTS_KEY) || '[]');
+    return Array.isArray(saved) ? saved : [];
+  } catch { return []; }
+})());
+function setChatDraft(charId, text) {
+  if (text) chatDrafts.set(charId, text);
+  else chatDrafts.delete(charId);
+  try { localStorage.setItem(CHAT_DRAFTS_KEY, JSON.stringify([...chatDrafts])); } catch { /* storage full — keep in memory */ }
+}
 let editMsgIndex = null; // index of message being edited
 let profileCharId   = null;  // char shown in profile modal
 let profileUsePersona = true;
@@ -1066,7 +1079,7 @@ async function deleteCharacter(charId) {
 
   characters = characters.filter(char => char.id !== charId);
   chatCounts?.delete(charId);
-  chatDrafts.delete(charId);
+  setChatDraft(charId, '');
   if (editingCharId === charId) closeCharModal();
   if (profileCharId === charId) closeCharProfile();
   if (currentChar?.id === charId) {
@@ -1201,7 +1214,7 @@ function leaveChat({ restoreList = false } = {}) {
   closeEditMessage();
   closeCharProfile();
   const input = document.getElementById('message-input');
-  if (currentChat) chatDrafts.set(currentChat.id, input.value);
+  if (currentChat) setChatDraft(currentChat.id, input.value);
   currentChar = null;
   currentChat = null;
   sessionStorage.removeItem('activeChat');
@@ -1247,7 +1260,7 @@ async function openChat(charId, usePersona = true, { fromHistory = false } = {})
   closeCharProfile();
   closeCharSheet({ restoreFocus: false });
   const input = document.getElementById('message-input');
-  if (currentChat) chatDrafts.set(currentChat.id, input.value);
+  if (currentChat) setChatDraft(currentChat.id, input.value);
   chatUsePersona = usePersona;
   currentChar = char;
   currentChat = chat;
@@ -1503,6 +1516,7 @@ async function sendMessage() {
   updateChatControls();
   input.value = '';
   resizeTextarea(input);
+  setChatDraft(chat.id, '');
 
   const userMsg = { role: 'user', content, timestamp: Date.now() };
   try {
@@ -1513,9 +1527,8 @@ async function sendMessage() {
     if (currentChat === chat) {
       input.value = restoredDraft;
       resizeTextarea(input);
-    } else {
-      chatDrafts.set(chat.id, restoredDraft);
     }
+    setChatDraft(chat.id, restoredDraft);
     busyChat = null;
     updateChatControls();
     showChatWriteError(err);
@@ -2567,6 +2580,7 @@ async function init() {
   document.getElementById('send-btn').addEventListener('click', sendMessage);
   document.getElementById('message-input').addEventListener('input', (e) => {
     resizeTextarea(e.target);
+    if (currentChat) setChatDraft(currentChat.id, e.target.value);
   });
 
   // ── Edit message modal ───────────────────────
