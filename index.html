@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="has-intro">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -10,7 +10,13 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=46" />
+  <link rel="stylesheet" href="style.css?v=47" />
+  <noscript>
+    <style>
+      #world-intro { display: none !important; }
+      #app-title { visibility: visible !important; }
+    </style>
+  </noscript>
 </head>
 <body>
 
@@ -28,11 +34,38 @@
     </div>
   </div>
 
+  <!-- Intro plays on each visit. Timing and colors live on #world-intro in style.css. -->
+  <div id="world-intro" role="dialog" aria-modal="true" aria-labelledby="intro-title" aria-describedby="intro-hint">
+    <div class="intro-backdrop"></div>
+    <div class="intro-glow" aria-hidden="true"></div>
+    <div class="intro-streaks" aria-hidden="true">
+      <span class="intro-streak" style="--x:12%;--h:16vh;--d:0.04s;--dur:1.12s;--w:1px;--c:var(--intro-mist)"></span>
+      <span class="intro-streak" style="--x:24%;--h:30vh;--d:0.14s;--dur:1.28s;--w:1.5px;--c:var(--intro-blush)"></span>
+      <span class="intro-streak" style="--x:36%;--h:40vh;--d:0s;--dur:1.2s;--w:1px;--c:var(--intro-mist)"></span>
+      <span class="intro-streak" style="--x:47%;--h:48vh;--d:0.1s;--dur:1.34s;--w:2px;--c:var(--intro-hot)"></span>
+      <span class="intro-streak" style="--x:56%;--h:44vh;--d:0.18s;--dur:1.24s;--w:1.5px;--c:#fff"></span>
+      <span class="intro-streak" style="--x:66%;--h:32vh;--d:0.06s;--dur:1.18s;--w:1px;--c:var(--intro-blush)"></span>
+      <span class="intro-streak" style="--x:76%;--h:22vh;--d:0.2s;--dur:1.3s;--w:1.5px;--c:var(--intro-hot)"></span>
+      <span class="intro-streak" style="--x:88%;--h:14vh;--d:0.12s;--dur:1.08s;--w:1px;--c:var(--intro-mist)"></span>
+    </div>
+    <div class="intro-petals" aria-hidden="true">
+      <span class="intro-petal" style="--x:8%;--s:7px;--d:0.15s;--dur:1.9s;--drift:16px;--c:var(--intro-blush)"></span>
+      <span class="intro-petal" style="--x:82%;--s:9px;--d:0.4s;--dur:2.05s;--drift:-22px;--c:var(--intro-hot)"></span>
+      <span class="intro-petal" style="--x:70%;--s:6px;--d:0.62s;--dur:1.75s;--drift:-10px;--c:var(--intro-blush)"></span>
+    </div>
+    <div class="intro-copy">
+      <p class="intro-mark" aria-hidden="true">🌸</p>
+      <h1 id="intro-title" class="intro-title"><span class="intro-title-text">Aly's Lovely World</span></h1>
+      <button type="button" id="intro-enter" class="intro-enter">Enter the world</button>
+      <p id="intro-hint" class="intro-hint">Tap anywhere or press Escape</p>
+    </div>
+  </div>
+
   <!-- ===== HOME SCREEN ===== -->
   <div id="home-screen" class="screen active">
     <header class="home-header">
       <div class="home-header-left">
-        <h1 class="app-title">Aly's Lovely World</h1>
+        <h1 class="app-title" id="app-title" tabindex="-1">Aly's Lovely World</h1>
       </div>
       <div class="home-header-center">
         <button id="rosie-toggle" title="Ask Rosie">
@@ -748,7 +781,15 @@
     </div>
   </div>
 
-  <script src="script.js?v=107"></script>
+  <script>
+    (function () {
+      if (!document.documentElement.classList.contains('has-intro')) return;
+      document.querySelectorAll('.screen, .settings-panel, #rosie-panel, #gaycheck-overlay, .modal-backdrop:not(#confirm-backdrop)').forEach(function (el) {
+        el.inert = true;
+      });
+    })();
+  </script>
+  <script src="script.js?v=108"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
