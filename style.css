@@ -2675,11 +2675,11 @@ input[type="range"] {
    The header title uses the same gradient as the intro letters.
    ============================================================ */
 #world-intro {
-  --intro-title-duration: 0.92s;
-  --intro-title-delay: 0.22s;
-  --intro-enter-delay: 0.48s;
-  --intro-enter-duration: 0.9s;
-  --intro-flight-ms: 1200;
+  --intro-title-duration: 0.72s;
+  --intro-title-delay: 0.16s;
+  --intro-enter-delay: 0.42s;
+  --intro-enter-duration: 0.7s;
+  --intro-flight-ms: 1000;
   --intro-hot: var(--accent);
   --intro-blush: #ffb3d1;
   --intro-mist: #fff7fb;
@@ -2689,7 +2689,7 @@ input[type="range"] {
   inset: 0;
   z-index: 850;
   overflow: hidden;
-  background: #0f0f0f;
+  background: transparent;
   color: var(--text-primary);
   cursor: pointer;
   user-select: none;
@@ -2700,14 +2700,14 @@ input[type="range"] {
 }
 #world-intro.is-leaving { pointer-events: none; }
 html:not(.has-intro) #world-intro { display: none; }
+html.has-intro #world-intro { background: transparent; }
 html.has-intro #app-title { visibility: hidden; }
 html.has-intro .intro-copy { opacity: 1; }
 html.has-intro #confirm-backdrop.open { z-index: 1002; }
 
 .intro-backdrop,
 .intro-shimmer,
-.intro-glow,
-.intro-motes { position: absolute; pointer-events: none; }
+.intro-glow { position: absolute; pointer-events: none; }
 .intro-backdrop {
   inset: 0;
   background:
@@ -2723,31 +2723,10 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   margin-top: -65vmax;
   border-radius: 50%;
   background: radial-gradient(circle at 42% 46%, rgba(255, 45, 120, 0.4), rgba(255, 179, 209, 0.14) 38%, transparent 66%);
-  filter: blur(26px);
+  filter: blur(28px);
   opacity: 0;
-  animation: intro-shimmer 16s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+  animation: intro-shimmer 18s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
 }
-.intro-motes {
-  inset: 0;
-  overflow: hidden;
-  contain: paint;
-}
-.intro-mote {
-  --sway: 14px;
-  --rise: -34px;
-  position: absolute;
-  left: var(--x);
-  top: var(--y);
-  width: var(--s, 3px);
-  height: var(--s, 3px);
-  border-radius: var(--radius-full);
-  background: var(--intro-mist);
-  opacity: 0;
-  animation: intro-mote var(--dur, 12s) var(--d, 0s) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate both;
-}
-.intro-mote:nth-child(even) { --sway: -16px; }
-.intro-mote:nth-child(3n) { --rise: -22px; background: var(--intro-blush); }
-.intro-mote:nth-child(4n) { --rise: -46px; background: var(--intro-hot); }
 .intro-glow {
   left: 50%;
   top: 44%;
@@ -2762,21 +2741,16 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
     intro-glow-breathe 8s 1.47s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
 }
 @keyframes intro-shimmer {
-  from { opacity: 0.34; transform: translate3d(-4%, -2%, 0) scale(1); }
-  to { opacity: 0.62; transform: translate3d(5%, 3%, 0) scale(1.07); }
-}
-@keyframes intro-mote {
-  0% { opacity: 0; transform: translate3d(0, 16px, 0); }
-  42% { opacity: 0.85; }
-  100% { opacity: 0.12; transform: translate3d(var(--sway), var(--rise), 0); }
+  from { opacity: 0.2; transform: translate3d(-3%, -1%, 0) scale(1); }
+  to { opacity: 0.38; transform: translate3d(3%, 2%, 0) scale(1.05); }
 }
 @keyframes intro-glow-in {
-  from { opacity: 0; transform: scale(0.92); }
-  to { opacity: 0.82; transform: scale(1); }
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 0.55; transform: scale(1); }
 }
 @keyframes intro-glow-breathe {
-  from { opacity: 0.7; transform: scale(1); }
-  to { opacity: 0.95; transform: scale(1.05); }
+  from { opacity: 0.48; transform: scale(1); }
+  to { opacity: 0.62; transform: scale(1.03); }
 }
 
 .intro-copy {
@@ -2798,7 +2772,7 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   font-size: 1.45rem;
   line-height: 1;
   opacity: 0;
-  animation: intro-mark-in 1.05s 0.06s cubic-bezier(0.22, 0.85, 0.3, 1) both;
+  animation: intro-mark-in 0.9s 0.04s cubic-bezier(0.22, 0.8, 0.28, 1) both;
 }
 .intro-title {
   position: relative;
@@ -2817,21 +2791,19 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   z-index: 0;
   left: 50%;
   top: 54%;
-  width: 168%;
-  height: 3.4em;
+  width: 130%;
+  height: 2.4em;
   transform: translate3d(-50%, -50%, 0);
   pointer-events: none;
-  background: radial-gradient(ellipse at center, rgba(255, 45, 120, 0.55) 0%, rgba(255, 133, 179, 0.2) 46%, transparent 74%);
+  background: radial-gradient(ellipse at center, rgba(255, 45, 120, 0.4) 0%, rgba(255, 179, 209, 0.12) 48%, transparent 72%);
   opacity: 0;
-  animation:
-    intro-title-glow-in 1.15s var(--intro-title-delay) cubic-bezier(0.22, 0.8, 0.3, 1) both,
-    intro-title-glow-breathe 3.8s calc(var(--intro-title-delay) + 1.15s) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation: intro-title-glow-in 1s var(--intro-title-delay) cubic-bezier(0.22, 0.8, 0.3, 1) both;
 }
 .intro-title-text {
   position: relative;
   z-index: 1;
   display: inline-block;
-  animation: intro-title-focus 1.15s var(--intro-title-delay) cubic-bezier(0.22, 0.8, 0.3, 1) both;
+  animation: intro-title-focus 0.8s var(--intro-title-delay) cubic-bezier(0.22, 0.8, 0.3, 1) both;
 }
 .intro-letter {
   display: inline-block;
@@ -2844,9 +2816,8 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   color: transparent;
   -webkit-text-fill-color: transparent;
   opacity: 0;
-  transform-origin: 50% 60%;
-  animation: intro-letter-in var(--intro-title-duration) cubic-bezier(0.22, 0.9, 0.3, 1.04) both;
-  animation-delay: calc(var(--intro-title-delay) + (var(--i) * 40ms));
+  animation: intro-letter-in var(--intro-title-duration) cubic-bezier(0.22, 0.8, 0.28, 1) both;
+  animation-delay: calc(var(--intro-title-delay) + (var(--i) * 18ms));
 }
 .intro-title.is-settled,
 .intro-title.is-settled .intro-title-text,
@@ -2863,38 +2834,33 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   filter: none;
 }
 @keyframes intro-mark-in {
-  0% { opacity: 0; transform: translate3d(0, 14px, 0); filter: blur(8px); }
-  28% { filter: blur(0); }
+  0% { opacity: 0; transform: translate3d(0, 8px, 0); filter: blur(4px); }
+  40% { filter: blur(0); }
   100% { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); }
 }
 @keyframes intro-title-focus {
-  from { filter: blur(10px); }
+  from { filter: blur(5px); }
   to { filter: blur(0); }
 }
 @keyframes intro-letter-in {
-  from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.96); }
-  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes intro-title-glow-in {
   from { opacity: 0; }
-  to { opacity: 0.7; }
-}
-@keyframes intro-title-glow-breathe {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 0.88; }
+  to { opacity: 0.45; }
 }
 @keyframes intro-fade {
   from { opacity: 0; }
   to { opacity: 1; }
 }
 @keyframes intro-enter-in {
-  0% { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.96); }
-  70% { opacity: 1; transform: translate3d(0, -3px, 0) scale(1.03); }
-  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes intro-hint-in {
-  from { opacity: 0; filter: blur(6px); }
-  to { opacity: 1; filter: blur(0); }
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 .intro-enter {
@@ -2921,14 +2887,15 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   display: inline-block;
   transform: scale(1);
   transform-origin: center;
-  transition: transform 480ms cubic-bezier(0.34, 1.4, 0.64, 1);
+  transition: transform 420ms cubic-bezier(0.22, 0.9, 0.3, 1);
 }
 .intro-enter:hover { background: var(--accent-hover); }
 .intro-enter:active .intro-enter-press {
-  transform: scale(0.94);
-  transition-duration: 90ms;
+  transform: scale(0.97);
+  transition-duration: 80ms;
   transition-timing-function: cubic-bezier(0.2, 0, 0.2, 1);
 }
+#world-intro.intro-quiet-focus .intro-enter:focus-visible { outline: none; }
 .intro-enter:focus-visible {
   outline: 3px solid #fff;
   outline-offset: 3px;
@@ -2953,8 +2920,7 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .intro-shimmer,
-  .intro-motes { display: none; }
+  .intro-shimmer { display: none; }
   .intro-glow,
   .intro-title-glow,
   .intro-mark,
@@ -2980,8 +2946,7 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
     -webkit-text-fill-color: CanvasText;
   }
   .intro-title-glow,
-  .intro-shimmer,
-  .intro-motes { display: none; }
+  .intro-shimmer { display: none; }
   .intro-enter {
     background: ButtonFace;
     color: ButtonText;

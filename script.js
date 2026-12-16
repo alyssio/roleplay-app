@@ -577,6 +577,9 @@ function startWorldIntro() {
   intro.addEventListener('click', onIntroClick);
   document.addEventListener('keydown', onIntroKey);
   document.addEventListener('focusin', guardIntroFocus);
+  intro.classList.add('intro-quiet-focus');
+  const revealFocus = () => intro.classList.remove('intro-quiet-focus');
+  intro.addEventListener('keydown', revealFocus, { once: true });
   enterBtn.focus({ preventScroll: true });
   const paint = () => paintIntroGradient(document.getElementById('intro-title'));
   paint();
@@ -690,7 +693,6 @@ async function runDismiss() {
   const scale = lastSize / firstSize;
   const dx = last.left - first.left;
   const dy = (last.top + last.height / 2) - (first.top + first.height / 2);
-  const nestle = 0.012;
 
   title.style.position = 'fixed';
   title.style.left = first.left + 'px';
@@ -713,33 +715,31 @@ async function runDismiss() {
       );
     });
   };
-  fadeVeil('.intro-motes, .intro-mark, .intro-enter, .intro-hint', Math.round(flightMs * 0.52));
-  fadeVeil('.intro-backdrop, .intro-shimmer, .intro-glow', flightMs);
+  fadeVeil('.intro-mark, .intro-enter, .intro-hint', Math.round(flightMs * 0.38));
+  fadeVeil('.intro-backdrop, .intro-shimmer, .intro-glow', Math.round(flightMs * 0.62));
   glow?.animate(
     [{ opacity: glowFrom }, { opacity: 0 }],
     { duration: Math.min(520, flightMs), easing: veilEase, fill: 'forwards' }
   );
 
+  const end = `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`;
   const flight = title.animate([
     {
       transform: 'translate3d(0, 0, 0) scale(1)',
-      easing: 'cubic-bezier(0.16, 0.84, 0.28, 1)',
+      easing: 'cubic-bezier(0.4, 0.05, 0.2, 1)',
     },
     {
-      transform: `translate3d(${dx}px, ${dy * (1 + nestle)}px, 0) scale(${scale * (1 - nestle)})`,
-      offset: 0.78,
-      easing: 'cubic-bezier(0.33, 0, 0.2, 1)',
+      transform: end,
+      offset: 0.84,
+      easing: 'cubic-bezier(0.22, 0.6, 0.2, 1)',
     },
-    {
-      transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`,
-      offset: 1,
-    },
+    { transform: end, offset: 1 },
   ], {
     duration: flightMs,
     fill: 'forwards',
   });
 
-  const handoffMs = Math.round(flightMs * 0.32);
+  const handoffMs = Math.round(flightMs * 0.2);
   await Promise.race([flight.finished.catch(() => {}), wait(Math.max(0, flightMs - handoffMs))]);
   if (introState === 'done') {
     title.style.willChange = '';
