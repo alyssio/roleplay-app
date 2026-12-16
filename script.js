@@ -745,21 +745,70 @@ function syncThinkingControl() {
   const group = document.getElementById('thinking-group');
   const input = document.getElementById('thinking-enabled');
   const hint = document.getElementById('thinking-hint');
-  if (!group || !input) return;
   const provider = document.getElementById('provider-select')?.value || settings.provider || 'deepseek';
   const info = reasoningInfo(provider, selectedChatModel());
+  if (group && input) {
+    if (!info) {
+      group.style.display = 'none';
+    } else {
+      group.style.display = '';
+      if (info.mandatory) {
+        input.checked = true;
+        input.disabled = true;
+        if (hint) hint.textContent = 'This model always reasons before it replies. The reasoning stays hidden.';
+      } else {
+        input.disabled = false;
+        input.checked = settings.thinkingEnabled ?? false;
+        if (hint) hint.textContent = 'Reason before replying. The reasoning stays out of the chat.';
+      }
+    }
+  }
+  syncChatThinking();
+}
+
+function syncChatThinking() {
+  const btn = document.getElementById('btn-chat-thinking');
+  if (!btn) return;
+  const provider = settings.provider || 'deepseek';
+  const model = settings.model || getDefaultModel(provider);
+  const info = reasoningInfo(provider, model);
+  const label = btn.querySelector('.thinking-pill-label');
   if (!info) {
-    group.style.display = 'none';
+    btn.hidden = true;
+    btn.disabled = false;
+    btn.setAttribute('aria-pressed', 'false');
+    btn.setAttribute('aria-label', 'Thinking is not available for this model.');
     return;
   }
-  group.style.display = '';
-  if (info.mandatory) {
-    input.checked = true;
-    input.disabled = true;
-    if (hint) hint.textContent = 'This model always reasons before it replies. The reasoning stays hidden.';
-  } else {
-    input.disabled = false;
-    if (hint) hint.textContent = 'Reason before replying. The reasoning stays out of the chat.';
+  const on = !!(info.mandatory || settings.thinkingEnabled);
+  btn.hidden = false;
+  btn.disabled = !!info.mandatory;
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (label) label.textContent = on ? 'On' : 'Off';
+  btn.setAttribute('aria-label', info.mandatory
+    ? 'Thinking is always on for this model. The reasoning stays hidden.'
+    : on
+      ? 'Thinking on. The next reply reasons first. Activate to turn thinking off.'
+      : 'Thinking off. Activate to reason before the next reply.');
+}
+
+async function setThinkingEnabled(enabled) {
+  const provider = settings.provider || 'deepseek';
+  const info = reasoningInfo(provider, settings.model || getDefaultModel(provider));
+  if (!info || info.mandatory) return;
+  const previous = settings.thinkingEnabled ?? false;
+  settings.thinkingEnabled = !!enabled;
+  settings.id = settings.id || 'app';
+  const box = document.getElementById('thinking-enabled');
+  if (box && !box.disabled) box.checked = settings.thinkingEnabled;
+  syncChatThinking();
+  try {
+    await dbPut('settings', settings);
+  } catch {
+    settings.thinkingEnabled = previous;
+    if (box && !box.disabled) box.checked = previous;
+    syncChatThinking();
+    toast('Could not save the thinking setting.', 'error');
   }
 }
 
@@ -981,6 +1030,7 @@ async function saveSettings({ silent = false, close = false } = {}) {
   try {
     await dbPut('settings', snapshot);
     updateRosieSubtitle();
+    syncChatThinking();
     if (close && settings === snapshot && autoSaveTimer === null) closeSettings();
     if (!silent) toast('Settings saved.', 'success');
   } catch (err) {
@@ -1731,6 +1781,7 @@ async function openChat(charId, usePersona = true, { fromHistory = false } = {})
   resizeTextarea(input);
   renderMessages();
   updateChatControls();
+  syncChatThinking();
   scrollToBottom();
   document.getElementById('btn-back').focus({ preventScroll: true });
   setupMusicPlayer(char.spotifyUrl);
@@ -2817,7 +2868,12 @@ async function init() {
     document.getElementById(id).addEventListener('input', scheduleAutoSave);
   });
   document.getElementById('model-select').addEventListener('change', scheduleAutoSave);
-  document.getElementById('thinking-enabled').addEventListener('change', scheduleAutoSave);
+  document.getElementById('thinking-enabled').addEventListener('change', () => {
+    const input = document.getElementById('thinking-enabled');
+    if (!input.disabled) settings.thinkingEnabled = input.checked;
+    syncChatThinking();
+    scheduleAutoSave();
+  });
   document.getElementById('rosie-provider-select').addEventListener('change', scheduleAutoSave);
   document.getElementById('rosie-model-select').addEventListener('change', scheduleAutoSave);
   document.getElementById('temperature').addEventListener('change', scheduleAutoSave);
@@ -3179,6 +3235,12 @@ async function init() {
 
   // Send
   document.getElementById('send-btn').addEventListener('click', sendMessage);
+  document.getElementById('btn-chat-thinking').addEventListener('click', () => {
+    const provider = settings.provider || 'deepseek';
+    const info = reasoningInfo(provider, settings.model || getDefaultModel(provider));
+    if (!info || info.mandatory) return;
+    void setThinkingEnabled(!(settings.thinkingEnabled ?? false));
+  });
   document.getElementById('message-input').addEventListener('input', (e) => {
     resizeTextarea(e.target);
     if (currentChat) setChatDraft(currentChat.id, e.target.value);

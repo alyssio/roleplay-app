@@ -982,6 +982,40 @@ button.char-row-name {
 }
 .input-area textarea::placeholder { color: var(--text-muted); }
 
+.composer-tools {
+  display: flex;
+  justify-content: flex-end;
+  position: relative;
+  z-index: 5;
+  margin: 0 4px 8px;
+}
+.composer-tools:has(#btn-chat-thinking[hidden]) { display: none; }
+.thinking-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: var(--radius-full);
+  border: 1.5px solid rgba(180,160,220,0.45);
+  background: rgba(20, 18, 30, 0.92);
+  color: var(--text-secondary);
+  font-family: var(--font);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.thinking-pill[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: #fff;
+  background: var(--accent);
+}
+.thinking-pill:disabled {
+  cursor: default;
+  opacity: 0.9;
+}
+.thinking-pill[hidden] { display: none; }
+
 .send-btn {
   width: 42px;
   height: 42px;

@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=45" />
+  <link rel="stylesheet" href="style.css?v=46" />
 </head>
 <body>
 
@@ -195,6 +195,12 @@
       <div class="frame-star frame-star--3">&#10022;</div>
 
       <p id="chat-status" role="status" hidden></p>
+      <div class="composer-tools">
+        <button type="button" id="btn-chat-thinking" class="thinking-pill" hidden aria-pressed="false">
+          <span aria-hidden="true">🧠</span>
+          <span class="thinking-pill-label">Off</span>
+        </button>
+      </div>
       <div class="input-area">
         <textarea
           id="message-input"
@@ -742,7 +748,7 @@
     </div>
   </div>
 
-  <script src="script.js?v=106"></script>
+  <script src="script.js?v=107"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
