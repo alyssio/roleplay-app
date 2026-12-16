@@ -1531,10 +1531,11 @@ input[type="range"] {
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
-.rosie-header-identity { display: flex; align-items: center; gap: 10px; }
+.rosie-header-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .rosie-header-icon     { font-size: 1.6rem; line-height: 1; }
 .rosie-header-name     { font-size: 14px; font-weight: 700; color: var(--text-primary); }
 .rosie-header-sub      { font-size: 12px; color: var(--text-muted); }
+.rosie-header-actions  { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 
 #rosie-messages {
   flex: 1;
@@ -2540,6 +2541,7 @@ input[type="range"] {
   font-weight: 400;
   line-height: 1.4;
 }
+.settings-section > .field-hint { margin: 0 0 14px; }
 
 /* Mouse clicks keep the existing border highlight. Keyboard focus gets a ring. */
 :focus { outline: none; }
