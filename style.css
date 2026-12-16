@@ -1055,13 +1055,12 @@ button.char-row-name {
 }
 
 .settings-jump {
-  position: sticky;
-  top: 0;
-  z-index: 3;
+  flex: 0 0 auto;
   display: flex;
+  align-items: center;
   gap: 6px;
   overflow-x: auto;
-  margin: 0 -16px;
+  overflow-y: hidden;
   padding: 10px 16px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
@@ -1079,6 +1078,7 @@ button.char-row-name {
   font-weight: 600;
   text-decoration: none;
   line-height: 1.2;
+  white-space: nowrap;
 }
 .settings-jump a:hover,
 .settings-jump a:focus-visible { color: var(--text-primary); border-color: var(--accent); }
@@ -1094,7 +1094,7 @@ button.char-row-name {
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);
   padding: 0 12px 12px;
-  scroll-margin-top: 52px;
+  scroll-margin-top: 8px;
 }
 .settings-section summary {
   list-style: none;
