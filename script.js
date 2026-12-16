@@ -2802,6 +2802,15 @@ async function init() {
   document.getElementById('btn-close-settings').addEventListener('click', closeSettings);
   document.getElementById('settings-overlay').addEventListener('click', closeSettings);
   document.getElementById('btn-save-settings').addEventListener('click', () => saveSettings({ close: true }));
+  document.querySelectorAll('.settings-jump a').forEach(link => {
+    link.addEventListener('click', (event) => {
+      const section = document.getElementById(link.getAttribute('href').slice(1));
+      if (!section) return;
+      event.preventDefault();
+      if (section.tagName === 'DETAILS') section.open = true;
+      section.scrollIntoView({ block: 'start' });
+    });
+  });
 
   // Auto-save whenever any settings field changes
   ['api-key', 'vision-key', 'persona-name', 'persona-desc', 'custom-model', 'hidden-sync-key', 'rosie-api-key', 'rosie-custom-model'].forEach(id => {
