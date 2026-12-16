@@ -15,6 +15,9 @@ const MAINTENANCE       = false;
 const MAINTENANCE_SINCE = null; // e.g. '2026-03-14T18:00:00Z'
 
 if (MAINTENANCE) {
+  document.documentElement.classList.remove('has-intro');
+  const intro = document.getElementById('world-intro');
+  if (intro) intro.hidden = true;
   document.getElementById('maintenance-screen').style.display = 'flex';
   document.body.style.overflow = 'hidden';
 
@@ -450,7 +453,8 @@ function showScreen(id) {
 // Keep the page behind a modal out of the tab order. Settings already did
 // this; the other dialogs did not.
 function syncPageInert() {
-  const blocking = !!document.querySelector('.modal-backdrop.open, #gaycheck-overlay.show, .avatar-overlay')
+  const blocking = document.documentElement.classList.contains('has-intro')
+    || !!document.querySelector('.modal-backdrop.open, #gaycheck-overlay.show, .avatar-overlay')
     || !!document.getElementById('settings-panel')?.classList.contains('open');
   document.querySelectorAll('.screen').forEach(screen => {
     screen.inert = !screen.classList.contains('active') || blocking;
@@ -497,6 +501,232 @@ function restoreTrigger(id) {
   const trigger = dialogTriggers.get(id);
   dialogTriggers.delete(id);
   if (trigger && document.contains(trigger)) trigger.focus({ preventScroll: true });
+}
+
+// ─────────────────────────────────────────────
+// INTRO
+// Once per browser session (sessionStorage intro-seen). A reload in the same
+// tab skips it. The head script adds has-intro only when that flag is absent,
+// so a skipped load never paints the overlay. If sessionStorage throws, play.
+// Skip with the button, Escape, Enter, Space, or a tap on the backdrop.
+// The title flight is FLIP via the Web Animations API: the same element moves
+// from the center into #app-title. prefers-reduced-motion fades instead.
+// Timing and colors: #world-intro in style.css.
+// ─────────────────────────────────────────────
+const INTRO_SEEN_KEY = 'intro-seen';
+const INTRO_LOCK = '.settings-panel, #rosie-panel, #gaycheck-overlay, .modal-backdrop:not(#confirm-backdrop)';
+let introState = 'off';
+
+function markIntroSeen() {
+  try { sessionStorage.setItem(INTRO_SEEN_KEY, '1'); } catch (e) {}
+}
+
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function readIntroFlightMs(intro) {
+  const raw = intro ? getComputedStyle(intro).getPropertyValue('--intro-flight-ms') : '';
+  const ms = parseFloat(raw);
+  return Number.isFinite(ms) && ms >= 0 ? ms : 680;
+}
+
+function abortIntro() {
+  introState = 'done';
+  document.removeEventListener('keydown', onIntroKey);
+  document.removeEventListener('focusin', guardIntroFocus);
+  document.getElementById('world-intro')?.removeEventListener('click', onIntroClick);
+  document.documentElement.classList.remove('has-intro');
+  const intro = document.getElementById('world-intro');
+  if (intro) intro.hidden = true;
+  const headerTitle = document.getElementById('app-title');
+  if (headerTitle) {
+    headerTitle.style.visibility = '';
+    headerTitle.removeAttribute('aria-hidden');
+  }
+  document.querySelectorAll(INTRO_LOCK).forEach(el => { el.inert = false; });
+  syncPageInert();
+}
+
+function startWorldIntro() {
+  const intro = document.getElementById('world-intro');
+  const enterBtn = document.getElementById('intro-enter');
+  const headerTitle = document.getElementById('app-title');
+  if (!intro || !enterBtn || !headerTitle || !document.documentElement.classList.contains('has-intro')) {
+    abortIntro();
+    return;
+  }
+  markIntroSeen();
+  introState = 'playing';
+  headerTitle.setAttribute('aria-hidden', 'true');
+  document.querySelectorAll(INTRO_LOCK).forEach(el => { el.inert = true; });
+  syncPageInert();
+  document.fonts?.load('700 16px Inter')?.catch(() => {});
+  intro.addEventListener('click', onIntroClick);
+  document.addEventListener('keydown', onIntroKey);
+  document.addEventListener('focusin', guardIntroFocus);
+  enterBtn.focus({ preventScroll: true });
+}
+
+function onIntroClick() {
+  dismissIntro();
+}
+
+function onIntroKey(event) {
+  if (introState !== 'playing') return;
+  if (topDialog()) return;
+  const enterBtn = document.getElementById('intro-enter');
+  const intro = document.getElementById('world-intro');
+  if (event.key === 'Escape' || ((event.key === 'Enter' || event.key === ' ') && event.target !== enterBtn)) {
+    event.preventDefault();
+    dismissIntro();
+    return;
+  }
+  if (event.key !== 'Tab' || !intro) return;
+  const items = focusableIn(intro);
+  if (!items.length) {
+    event.preventDefault();
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const inside = intro.contains(document.activeElement);
+  if (event.shiftKey && (!inside || document.activeElement === first)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (!inside || document.activeElement === last)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function guardIntroFocus(event) {
+  if (introState !== 'playing') return;
+  const intro = document.getElementById('world-intro');
+  if (intro?.contains(event.target)) return;
+  if (event.target instanceof Element && event.target.closest('#confirm-backdrop')) return;
+  document.getElementById('intro-enter')?.focus({ preventScroll: true });
+}
+
+function dismissIntro() {
+  if (introState !== 'playing') return;
+  markIntroSeen();
+  introState = 'leaving';
+  document.getElementById('world-intro')?.classList.add('is-leaving');
+  runDismiss().catch(error => {
+    console.error(error);
+    finishIntro();
+  });
+}
+
+async function introFontReady() {
+  if (!document.fonts?.ready) return;
+  await Promise.race([document.fonts.ready.catch(() => {}), wait(250)]);
+}
+
+async function runDismiss() {
+  const intro = document.getElementById('world-intro');
+  const title = document.getElementById('intro-title');
+  const headerTitle = document.getElementById('app-title');
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const flightMs = reduce ? 180 : readIntroFlightMs(intro);
+
+  if (!intro || !title || !headerTitle || reduce || typeof title.animate !== 'function') {
+    if (headerTitle) headerTitle.style.visibility = 'visible';
+    if (intro?.animate) {
+      const fade = intro.animate(
+        [{ opacity: 1 }, { opacity: 0 }],
+        { duration: flightMs, easing: 'ease', fill: 'forwards' }
+      );
+      await Promise.race([fade.finished.catch(() => {}), wait(flightMs + 60)]);
+    }
+    finishIntro();
+    return;
+  }
+
+  title.classList.add('is-settled');
+  if (typeof title.getAnimations === 'function') {
+    title.getAnimations().forEach(animation => animation.cancel());
+  }
+  void title.offsetWidth;
+  await introFontReady();
+  if (introState === 'done') return;
+
+  const first = title.getBoundingClientRect();
+  const last = headerTitle.getBoundingClientRect();
+  const firstSize = parseFloat(getComputedStyle(title).fontSize);
+  const lastSize = parseFloat(getComputedStyle(headerTitle).fontSize);
+  if (first.width < 2 || last.width < 2 || !firstSize || !lastSize) {
+    if (headerTitle) headerTitle.style.visibility = 'visible';
+    finishIntro();
+    return;
+  }
+
+  const scale = lastSize / firstSize;
+  const dx = last.left - first.left;
+  const dy = (last.top + last.height / 2) - (first.top + first.height / 2);
+
+  title.style.position = 'fixed';
+  title.style.left = first.left + 'px';
+  title.style.top = first.top + 'px';
+  title.style.width = first.width + 'px';
+  title.style.margin = '0';
+  title.style.zIndex = '860';
+  title.style.pointerEvents = 'none';
+  title.style.transformOrigin = '0% 50%';
+  document.body.appendChild(title);
+  title.style.left = first.left + 'px';
+  title.style.top = first.top + 'px';
+
+  const veilMs = Math.min(300, flightMs);
+  intro.querySelectorAll('.intro-backdrop, .intro-glow, .intro-streaks, .intro-petals, .intro-mark, .intro-enter, .intro-hint').forEach(el => {
+    const from = getComputedStyle(el).opacity;
+    el.animate([{ opacity: from }, { opacity: 0 }], { duration: veilMs, easing: 'ease', fill: 'forwards' });
+  });
+
+  const flight = title.animate([
+    { transform: 'translate3d(0, 0, 0) scale(1)' },
+    { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})` },
+  ], {
+    duration: flightMs,
+    easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    fill: 'forwards',
+  });
+  await Promise.race([flight.finished.catch(() => {}), wait(flightMs + 80)]);
+  if (introState === 'done') return;
+
+  headerTitle.style.visibility = 'visible';
+  const cross = title.animate(
+    [{ opacity: 1 }, { opacity: 0 }],
+    { duration: 90, easing: 'ease', fill: 'forwards' }
+  );
+  await Promise.race([cross.finished.catch(() => {}), wait(140)]);
+  finishIntro();
+}
+
+function finishIntro() {
+  if (introState === 'done') return;
+  introState = 'done';
+  document.removeEventListener('keydown', onIntroKey);
+  document.removeEventListener('focusin', guardIntroFocus);
+  const intro = document.getElementById('world-intro');
+  intro?.removeEventListener('click', onIntroClick);
+  document.getElementById('intro-title')?.remove();
+  const headerTitle = document.getElementById('app-title');
+  if (headerTitle) {
+    headerTitle.style.visibility = '';
+    headerTitle.removeAttribute('aria-hidden');
+  }
+  document.documentElement.classList.remove('has-intro');
+  if (intro) intro.hidden = true;
+  document.querySelectorAll(INTRO_LOCK).forEach(el => { el.inert = false; });
+  syncPageInert();
+  if (document.getElementById('confirm-backdrop')?.classList.contains('open')) return;
+  if (document.getElementById('chat-screen')?.classList.contains('active')) {
+    document.getElementById('btn-back')?.focus({ preventScroll: true });
+    return;
+  }
+  headerTitle?.focus({ preventScroll: true });
 }
 
 // ─────────────────────────────────────────────
@@ -5121,4 +5351,10 @@ if (window.visualViewport) {
 }
 
 // Boot
+try { startWorldIntro(); }
+catch (error) {
+  console.error(error);
+  try { abortIntro(); } catch (abortError) { console.error(abortError); }
+}
+
 init().catch(console.error);
