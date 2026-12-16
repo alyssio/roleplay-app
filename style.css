@@ -2663,35 +2663,28 @@ input[type="range"] {
 }
 
 /* ============================================================
-   INTRO
-   Tuned for portrait phones (about 360–390px wide).
-   Tweaks, all on #world-intro:
-     --intro-streak-duration   how long the light streaks fall
-     --intro-title-delay       when the title starts forming
-     --intro-title-duration    title fade / condense
-     --intro-enter-delay       when the button appears (keep this short)
-     --intro-enter-duration    button fade
-     --intro-flight-ms         title move into the header, in milliseconds
-     --intro-hot / --intro-blush / --intro-mist / --intro-glow
-   The header title uses the same gradient as .app-title.
+   INTRO — phones only (max-width 600px). Desktop never shows it.
+   Letter rise, one light sweep, slow parallax, then curtains part
+   while the title flies into the header. Tweaks live on #world-intro.
+   --intro-flight-ms includes the unit; script.js reads the number.
    ============================================================ */
 #world-intro {
-  --intro-streak-duration: 1.22s;
-  --intro-title-duration: 0.82s;
-  --intro-title-delay: 0.34s;
-  --intro-enter-delay: 0.2s;
-  --intro-enter-duration: 0.32s;
-  --intro-flight-ms: 680;
-  --intro-hot: var(--accent);
+  --intro-title-duration: 0.7s;
+  --intro-letter-stagger: 32ms;
+  --intro-enter-delay: 0.22s;
+  --intro-enter-duration: 0.36s;
+  --intro-flight-ms: 760ms;
+  --intro-hot: #ff2d78;
   --intro-blush: #ffb3d1;
   --intro-mist: #fff7fb;
-  --intro-glow: rgba(255, 45, 120, 0.34);
+  --intro-glow: rgba(255, 45, 120, 0.2);
 
   position: fixed;
   inset: 0;
   z-index: 850;
   overflow: hidden;
   color: var(--text-primary);
+  background: transparent;
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
@@ -2704,66 +2697,74 @@ html:not(.has-intro) #world-intro { display: none; }
 html.has-intro #app-title { visibility: hidden; }
 html.has-intro #confirm-backdrop.open { z-index: 1002; }
 
-.intro-backdrop,
-.intro-glow,
-.intro-streaks,
-.intro-petals { position: absolute; inset: 0; pointer-events: none; }
-.intro-backdrop {
-  background:
-    radial-gradient(ellipse at 50% 44%, rgba(255, 45, 120, 0.14), transparent 62%),
-    var(--bg-base);
-}
-.intro-glow {
-  inset: auto;
-  left: 50%;
-  top: 43%;
-  width: min(78vw, 300px);
-  height: min(78vw, 300px);
-  transform: translate(-50%, -50%);
-  background: radial-gradient(circle, var(--intro-glow) 0%, transparent 68%);
-  opacity: 0;
-  animation: intro-fade var(--intro-title-duration) var(--intro-title-delay) ease both;
-}
-.intro-streaks,
-.intro-petals { overflow: hidden; contain: paint; }
-
-.intro-streak {
+.intro-curtain {
   position: absolute;
-  top: 0;
-  left: var(--x);
-  width: var(--w, 1.5px);
-  height: var(--h, 30vh);
-  border-radius: var(--radius-full);
-  background: linear-gradient(to bottom, transparent 0%, var(--c, #fff) 38%, var(--c, #fff) 62%, transparent 100%);
-  opacity: 0;
-  animation: intro-streak var(--dur, var(--intro-streak-duration)) var(--d, 0s) ease-in both;
+  left: 0;
+  right: 0;
+  height: 52%;
+  background: var(--bg-base);
+  z-index: 1;
+  pointer-events: none;
 }
-@keyframes intro-streak {
-  0% { opacity: 0; transform: translate3d(0, -50%, 0); }
+.intro-curtain-top { top: 0; }
+.intro-curtain-bottom { bottom: 0; }
+
+.intro-parallax,
+.intro-sweep { position: absolute; pointer-events: none; }
+.intro-parallax {
+  inset: -12% -8%;
+  z-index: 2;
+}
+.intro-parallax-layer {
+  position: absolute;
+  border-radius: 50%;
+}
+.intro-parallax-far {
+  width: 130%;
+  height: 78%;
+  left: -16%;
+  top: 6%;
+  background: radial-gradient(ellipse at center, var(--intro-glow) 0%, rgba(255, 45, 120, 0.05) 46%, transparent 70%);
+  animation: intro-drift-far 26s ease-in-out infinite alternate;
+}
+.intro-parallax-near {
+  width: 86%;
+  height: 48%;
+  left: 18%;
+  top: 24%;
+  background: radial-gradient(ellipse at center, rgba(255, 247, 251, 0.09) 0%, rgba(255, 179, 209, 0.04) 42%, transparent 70%);
+  animation: intro-drift-near 32s ease-in-out infinite alternate;
+}
+@keyframes intro-drift-far {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(10px, 16px, 0); }
+}
+@keyframes intro-drift-near {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-12px, -10px, 0); }
+}
+
+.intro-sweep {
+  z-index: 3;
+  top: 30%;
+  left: 0;
+  width: 38%;
+  height: 40%;
+  background: linear-gradient(90deg, transparent, rgba(255, 247, 251, 0.16), transparent);
+  mix-blend-mode: screen;
+  opacity: 0;
+  transform: translate3d(-40%, 0, 0);
+  animation: intro-sweep 1.45s 0.28s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+@keyframes intro-sweep {
+  0% { opacity: 0; transform: translate3d(-50%, 0, 0); }
   18% { opacity: 1; }
-  100% { opacity: 0; transform: translate3d(0, 108vh, 0); }
-}
-
-.intro-petal {
-  position: absolute;
-  top: 0;
-  left: var(--x);
-  width: var(--s, 8px);
-  height: calc(var(--s, 8px) * 0.7);
-  border-radius: 80% 0 80% 0;
-  background: var(--c, var(--intro-blush));
-  opacity: 0;
-  animation: intro-petal var(--dur, 1.8s) var(--d, 0s) linear both;
-}
-@keyframes intro-petal {
-  0% { opacity: 0; transform: translate3d(0, -12vh, 0) rotate(0deg); }
-  16% { opacity: 0.8; }
-  100% { opacity: 0; transform: translate3d(var(--drift, 12px), 112vh, 0) rotate(210deg); }
+  100% { opacity: 0; transform: translate3d(280%, 0, 0); }
 }
 
 .intro-copy {
   position: relative;
-  z-index: 2;
+  z-index: 4;
   min-height: 100%;
   display: flex;
   flex-direction: column;
@@ -2771,60 +2772,63 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   justify-content: center;
   padding:
     calc(18px + env(safe-area-inset-top))
-    16px
+    20px
     calc(24px + env(safe-area-inset-bottom));
   text-align: center;
 }
 .intro-mark {
-  margin-bottom: 8px;
-  font-size: 1.45rem;
+  margin-bottom: 10px;
+  font-size: 1.35rem;
   line-height: 1;
   opacity: 0;
-  animation: intro-fade var(--intro-title-duration) var(--intro-title-delay) ease both;
+  animation: intro-fade 0.5s 0.08s ease both;
 }
 .intro-title {
   display: inline-block;
-  max-width: calc(100% - 4px);
-  margin-bottom: 22px;
+  max-width: 100%;
+  margin: 0 0 26px;
   font-family: var(--font);
-  font-size: clamp(1.7rem, 8.4vw, 2.35rem);
+  font-size: clamp(1.65rem, 7.8vw, 2.15rem);
   font-weight: 700;
   line-height: 1.15;
-  letter-spacing: -0.02em;
+  letter-spacing: normal;
   white-space: nowrap;
-  opacity: 0;
-  animation: intro-title-in var(--intro-title-duration) var(--intro-title-delay) cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-.intro-title.is-settled {
+.intro-title.is-settled .intro-ch {
   animation: none;
   opacity: 1;
-  letter-spacing: -0.02em;
   transform: none;
 }
 .intro-title-text {
   display: inline-block;
-  background: linear-gradient(135deg, #ff2d78, #ff85b3, #ffb3d1, #ff4fa0);
+  white-space: nowrap;
+}
+.intro-ch {
+  display: inline-block;
+  letter-spacing: -0.02em;
+  background-image: linear-gradient(135deg, #ff2d78, #ff85b3, #ffb3d1, #ff4fa0);
+  background-repeat: no-repeat;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
+  opacity: 0;
+  transform: translate3d(0, 0.18em, 0);
+  animation: intro-letter var(--intro-title-duration) cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(var(--i) * var(--intro-letter-stagger) + 0.05s);
 }
-@keyframes intro-title-in {
-  from { opacity: 0; letter-spacing: 0.18em; transform: translate3d(0, 12px, 0); }
-  to { opacity: 1; letter-spacing: -0.02em; transform: translate3d(0, 0, 0); }
+@keyframes intro-letter {
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes intro-fade {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-@keyframes intro-rise {
-  from { opacity: 0; transform: translate3d(0, 8px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
 
 .intro-enter {
   appearance: none;
   -webkit-appearance: none;
+  -webkit-tap-highlight-color: transparent;
   min-height: 48px;
   min-width: 196px;
   padding: 0 22px;
@@ -2836,50 +2840,61 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   font-size: 16px;
   font-weight: 600;
   line-height: 1;
+  letter-spacing: -0.01em;
   cursor: pointer;
-  box-shadow: 0 8px 28px var(--accent-glow);
+  box-shadow: 0 10px 28px var(--accent-glow);
   opacity: 0;
-  animation: intro-rise var(--intro-enter-duration) var(--intro-enter-delay) ease both;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.1s cubic-bezier(0.2, 0, 0, 1);
+  animation: intro-fade var(--intro-enter-duration) var(--intro-enter-delay) ease both;
 }
 .intro-enter:hover { background: var(--accent-hover); }
-.intro-enter:active { transform: scale(0.98); }
+.intro-enter:active { transform: scale(0.96); }
 .intro-enter:focus-visible {
   outline: 3px solid #fff;
   outline-offset: 3px;
 }
 .intro-hint {
-  margin-top: 10px;
+  margin-top: 12px;
   max-width: 260px;
   color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.4;
   opacity: 0;
-  animation: intro-fade var(--intro-enter-duration) var(--intro-enter-delay) ease both;
+  animation: intro-fade var(--intro-enter-duration) calc(var(--intro-enter-delay) + 0.08s) ease both;
 }
 
 @media (max-height: 560px) {
   .intro-mark { display: none; }
-  .intro-title { margin-bottom: 14px; font-size: 1.55rem; }
+  .intro-title { margin-bottom: 16px; font-size: 1.5rem; }
   .intro-copy {
     padding-top: calc(10px + env(safe-area-inset-top));
     padding-bottom: calc(12px + env(safe-area-inset-bottom));
   }
 }
 
+@media (min-width: 601px) {
+  #world-intro { display: none !important; }
+  html.has-intro #app-title { visibility: visible; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .intro-streaks,
-  .intro-petals { display: none; }
-  .intro-glow,
+  .intro-sweep { display: none; }
+  .intro-parallax-layer { animation: none; }
+  .intro-ch,
   .intro-mark,
-  .intro-title,
   .intro-enter,
   .intro-hint {
     animation: intro-fade 0.2s ease both;
+    animation-delay: 0s;
+    transform: none;
   }
+  .intro-enter:active { transform: scale(0.96); }
 }
 
 @media (forced-colors: active) {
-  .intro-title-text {
+  .intro-title-text,
+  .intro-ch {
     background: none;
     color: CanvasText;
     -webkit-text-fill-color: CanvasText;
@@ -2888,5 +2903,7 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
+    box-shadow: none;
   }
+  .intro-curtain { background: Canvas; }
 }
