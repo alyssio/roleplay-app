@@ -1,80 +1,189 @@
-// Cloudflare Worker — chub-proxy + KV sync for hidden bots
-// Bindings needed:
-//   KV namespace: ROLEPLAY_KV (variable name: ROLEPLAY_KV)
-//   Environment variable: KV_SECRET (any string you choose)
+// Cloudflare Worker — allowlisted CORS proxy + Discover hide-list sync.
+//
+// Bindings (unchanged):
+//   KV namespace variable: ROLEPLAY_KV
+//   Secret: KV_SECRET
+//
+// KV_SECRET must be a new value. The old secret "aly-hidden-2026" was
+// hardcoded in public client JS and is rejected here even if it is still
+// set. Rotate it in Cloudflare before relying on sync.
+//
+//   GET  ?kv=hidden     read the hide list (public; ids are not a secret)
+//   POST ?kv=hidden     replace the hide list (requires header X-KV-Token)
+//   GET  ?url=<https>   proxy an allowlisted URL only
+
+const LEAKED_KV_SECRET = 'aly-hidden-2026';
+const MAX_KV_IDS = 5000;
+const MAX_KV_BODY = 100000;
+const HIDDEN_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,180}$/;
+
+// Hosts the static app actually fetches. Path prefixes stop the worker
+// from becoming a general CORS proxy for the rest of those sites.
+const PROXY_RULES = [
+  { host: 'api.chub.ai', prefixes: ['/search', '/api/characters/'] },
+  { host: 'avatars.charhub.io', prefixes: ['/avatars/'] },
+  { host: 'janitorai.com', prefixes: ['/hampter/characters'] },
+  { host: 'www.janitorai.com', prefixes: ['/hampter/characters'] },
+  { host: 'ella.janitorai.com', prefixes: ['/bot-avatars/'] },
+  { host: 'itunes.apple.com', prefixes: ['/search'] },
+];
+
+function corsHeaders() {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-KV-Token',
+    'X-Content-Type-Options': 'nosniff',
+  };
+}
+
+function text(body, status, cors, contentType) {
+  const headers = { ...cors };
+  if (contentType) headers['Content-Type'] = contentType;
+  return new Response(body, { status, headers });
+}
+
+function authorized(request, env) {
+  const token = request.headers.get('X-KV-Token') || '';
+  const secret = typeof env.KV_SECRET === 'string' ? env.KV_SECRET : '';
+  if (!secret || !token) return false;
+  if (secret === LEAKED_KV_SECRET || token === LEAKED_KV_SECRET) return false;
+  if (token.length !== secret.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < token.length; i++) mismatch |= token.charCodeAt(i) ^ secret.charCodeAt(i);
+  return mismatch === 0;
+}
+
+function pathAllowed(pathname, prefixes) {
+  return prefixes.some(prefix => {
+    if (prefix.endsWith('/')) return pathname.startsWith(prefix);
+    return pathname === prefix || pathname.startsWith(prefix + '/');
+  });
+}
+
+function allowedProxyUrl(raw) {
+  let url;
+  try { url = new URL(raw); } catch { return null; }
+  if (url.protocol !== 'https:') return null;
+  if (url.username || url.password) return null;
+  if (url.port && url.port !== '443') return null;
+  const host = url.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return null;
+  if (host.includes(':') || host.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return null;
+  const rule = PROXY_RULES.find(entry => entry.host === host);
+  if (!rule || !pathAllowed(url.pathname, rule.prefixes)) return null;
+  return url;
+}
+
+function upstreamHeaders(url) {
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    'Accept': 'application/json, image/*, */*',
+    'Accept-Language': 'en-US,en;q=0.9',
+  };
+  if (url.hostname === 'api.chub.ai') {
+    headers.Referer = 'https://chub.ai/';
+    headers.Origin = 'https://chub.ai';
+  } else if (url.hostname.endsWith('janitorai.com')) {
+    headers.Referer = 'https://janitorai.com/';
+    headers.Origin = 'https://janitorai.com';
+  }
+  return headers;
+}
+
+function sanitizeHiddenIds(value) {
+  if (!Array.isArray(value)) return null;
+  const ids = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (typeof item !== 'string' || !HIDDEN_ID.test(item) || seen.has(item)) continue;
+    seen.add(item);
+    ids.push(item);
+    if (ids.length > MAX_KV_IDS) return null;
+  }
+  return ids;
+}
+
+async function readHidden(env) {
+  const raw = await env.ROLEPLAY_KV.get('hidden-bots');
+  if (!raw) return [];
+  try {
+    return sanitizeHiddenIds(JSON.parse(raw)) || [];
+  } catch {
+    return [];
+  }
+}
+
+async function proxy(target, cors) {
+  let current = target;
+  for (let hop = 0; hop < 3; hop++) {
+    const response = await fetch(current.href, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: upstreamHeaders(current),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('Location');
+      if (!location) return text('Proxy error', 502, cors, 'text/plain; charset=utf-8');
+      const next = allowedProxyUrl(new URL(location, current).href);
+      if (!next) return text('Redirect blocked', 403, cors, 'text/plain; charset=utf-8');
+      current = next;
+      continue;
+    }
+    const headers = new Headers(cors);
+    const type = response.headers.get('Content-Type');
+    if (type) headers.set('Content-Type', type);
+    headers.set('Cache-Control', 'no-store');
+    return new Response(response.body, { status: response.status, headers });
+  }
+  return text('Too many redirects', 502, cors, 'text/plain; charset=utf-8');
+}
 
 export default {
   async fetch(request, env) {
+    const cors = corsHeaders();
+    if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
+
     const url = new URL(request.url);
+    if (url.searchParams.get('kv') === 'hidden') {
+      if (!env.ROLEPLAY_KV) return text('KV not bound', 503, cors, 'text/plain; charset=utf-8');
 
-    const cors = {
-      'Access-Control-Allow-Origin':  '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-KV-Token',
-    };
-
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { headers: cors });
-    }
-
-    // ── KV endpoints (?kv=hidden) ─────────────────────────────
-    const kvAction = url.searchParams.get('kv');
-    if (kvAction === 'hidden') {
-      try {
-        // Token check
-        const token = request.headers.get('X-KV-Token');
-        if (!env.KV_SECRET || token !== env.KV_SECRET) {
-          return new Response('Unauthorized', { status: 401, headers: cors });
-        }
-
-        if (!env.ROLEPLAY_KV) {
-          return new Response('KV not bound', { status: 503, headers: cors });
-        }
-
-        if (request.method === 'GET') {
-          const value = await env.ROLEPLAY_KV.get('hidden-bots');
-          return new Response(value || '[]', {
-            headers: { ...cors, 'Content-Type': 'application/json' },
-          });
-        }
-
-        if (request.method === 'POST') {
-          const body = await request.text();
-          await env.ROLEPLAY_KV.put('hidden-bots', body);
-          return new Response('ok', { headers: cors });
-        }
-
-        return new Response('ok', { headers: cors });
-      } catch (err) {
-        return new Response('KV error: ' + err.message, { status: 500, headers: cors });
+      if (request.method === 'GET') {
+        const ids = await readHidden(env);
+        return text(JSON.stringify(ids), 200, cors, 'application/json; charset=utf-8');
       }
+
+      if (request.method === 'POST') {
+        if (!authorized(request, env)) return text('Unauthorized', 401, cors, 'text/plain; charset=utf-8');
+        const declared = Number(request.headers.get('Content-Length') || '0');
+        if (declared > MAX_KV_BODY) return text('Payload too large', 413, cors, 'text/plain; charset=utf-8');
+        const body = await request.text();
+        if (body.length > MAX_KV_BODY) return text('Payload too large', 413, cors, 'text/plain; charset=utf-8');
+        let parsed;
+        try { parsed = JSON.parse(body); }
+        catch { return text('Invalid JSON', 400, cors, 'text/plain; charset=utf-8'); }
+        const ids = sanitizeHiddenIds(parsed);
+        if (!ids) return text('Invalid hide list', 400, cors, 'text/plain; charset=utf-8');
+        await env.ROLEPLAY_KV.put('hidden-bots', JSON.stringify(ids));
+        return text('ok', 200, cors, 'text/plain; charset=utf-8');
+      }
+
+      return text('Method not allowed', 405, cors, 'text/plain; charset=utf-8');
     }
 
-    // ── Existing CORS proxy (?url=...) ────────────────────────
-    const target = url.searchParams.get('url');
+    if (request.method !== 'GET') return text('Method not allowed', 405, cors, 'text/plain; charset=utf-8');
+
+    // searchParams.get decodes once. Do not decode again — a second decode
+    // is a classic way to smuggle a host past an allowlist.
+    const target = allowedProxyUrl(url.searchParams.get('url') || '');
     if (!target) {
-      return new Response('Missing url param', { status: 400, headers: cors });
+      return text(url.searchParams.get('url') ? 'URL not allowed' : 'Missing url param', url.searchParams.get('url') ? 403 : 400, cors, 'text/plain; charset=utf-8');
     }
 
     try {
-      const proxied = await fetch(decodeURIComponent(target), {
-        headers: {
-          'User-Agent':      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept':          'application/json, */*',
-          'Accept-Language': 'en-US,en;q=0.9',
-          'Referer':         'https://chub.ai/',
-          'Origin':          'https://chub.ai',
-        },
-      });
-      return new Response(proxied.body, {
-        status:  proxied.status,
-        headers: {
-          ...cors,
-          'Content-Type': proxied.headers.get('Content-Type') || 'application/json',
-        },
-      });
-    } catch (err) {
-      return new Response('Proxy error: ' + err.message, { status: 502, headers: cors });
+      return await proxy(target, cors);
+    } catch {
+      return text('Proxy error', 502, cors, 'text/plain; charset=utf-8');
     }
   },
 };

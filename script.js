@@ -14,8 +14,6 @@
 const MAINTENANCE       = false;
 const MAINTENANCE_SINCE = null; // e.g. '2026-03-14T18:00:00Z'
 
-const isLocal = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
-
 if (MAINTENANCE) {
   document.getElementById('maintenance-screen').style.display = 'flex';
   document.body.style.overflow = 'hidden';
@@ -205,6 +203,31 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+// Text of an HTML snippet. DOMParser does not run scripts, unlike innerHTML.
+function htmlToText(html) {
+  const doc = new DOMParser().parseFromString(String(html ?? ''), 'text/html');
+  return (doc.body.textContent || '').replace(/<<[^>]*>>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function safeImageSrc(value) {
+  if (typeof value !== 'string' || !value) return '';
+  const compact = value.replace(/\s+/g, '');
+  if (/^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/]+={0,2}$/i.test(compact)) return compact;
+  try {
+    const url = new URL(value);
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) return url.href;
+  } catch { /* not a URL */ }
+  return '';
+}
+
+// Chat backgrounds are data URLs from the file picker. Anything else is
+// refused so a backup cannot break out of the CSS url().
+function safeCssImage(value) {
+  const src = safeImageSrc(value);
+  if (!src.startsWith('data:image/')) return '';
+  return `url("${src}")`;
+}
+
 function formatTime(ts) {
   const d = new Date(ts);
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -232,8 +255,14 @@ function renderMessageContent(text, el) {
   while ((match = imgRe.exec(filled)) !== null) {
     if (match.index > last) appendWithDialogue(el, filled.slice(last, match.index));
     const url = match[2] || match[0];
+    const safe = safeImageSrc(url);
+    if (!safe) {
+      appendWithDialogue(el, match[0]);
+      last = match.index + match[0].length;
+      continue;
+    }
     const img = document.createElement('img');
-    img.src = url;
+    img.src = safe;
     img.alt = match[1] || '';
     img.className = 'msg-inline-img';
     img.onerror = () => img.style.display = 'none';
@@ -287,26 +316,33 @@ function compressImageToBase64(source) {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const MAX = 256;
-      let w = img.naturalWidth  || MAX;
-      let h = img.naturalHeight || MAX;
-      if (w > MAX || h > MAX) {
-        if (w > h) { h = Math.round(h * MAX / w); w = MAX; }
-        else       { w = Math.round(w * MAX / h); h = MAX; }
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width  = w;
-      canvas.height = h;
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      resolve(canvas.toDataURL('image/jpeg', 0.82));
+      try {
+        const MAX = 256;
+        let w = img.naturalWidth  || MAX;
+        let h = img.naturalHeight || MAX;
+        if (w > MAX || h > MAX) {
+          if (w > h) { h = Math.round(h * MAX / w); w = MAX; }
+          else       { w = Math.round(w * MAX / h); h = MAX; }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width  = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      } catch { resolve(null); }
     };
     img.onerror = () => resolve(null);
     if (source instanceof File) {
       const reader = new FileReader();
       reader.onload = (e) => { img.src = e.target.result; };
+      reader.onerror = () => resolve(null);
       reader.readAsDataURL(source);
-    } else {
+    } else if (typeof source === 'string' && source) {
+      // Cross-origin images taint the canvas unless this is set before src.
+      if (/^https?:/i.test(source)) img.crossOrigin = 'anonymous';
       img.src = source;
+    } else {
+      resolve(null);
     }
   });
 }
@@ -376,10 +412,12 @@ function confirm(message) {
     const trigger = document.activeElement;
     msg.textContent = message;
     backdrop.classList.add('open');
+    syncPageInert();
     cancel.focus({ preventScroll: true });
 
     function cleanup(result) {
       backdrop.classList.remove('open');
+      syncPageInert();
       ok.removeEventListener('click', onOk);
       cancel.removeEventListener('click', onCancel);
       trigger?.focus({ preventScroll: true });
@@ -399,10 +437,61 @@ function confirm(message) {
 // ─────────────────────────────────────────────
 function showScreen(id) {
   document.querySelectorAll('.screen').forEach(screen => {
-    const active = screen.id === id;
-    screen.classList.toggle('active', active);
-    screen.inert = !active;
+    screen.classList.toggle('active', screen.id === id);
   });
+  syncPageInert();
+}
+
+// Keep the page behind a modal out of the tab order. Settings already did
+// this; the other dialogs did not.
+function syncPageInert() {
+  const blocking = !!document.querySelector('.modal-backdrop.open, #gaycheck-overlay.show, .avatar-overlay')
+    || !!document.getElementById('settings-panel')?.classList.contains('open');
+  document.querySelectorAll('.screen').forEach(screen => {
+    screen.inert = !screen.classList.contains('active') || blocking;
+  });
+}
+
+function focusableIn(root) {
+  if (!root) return [];
+  return [...root.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter(el => !el.closest('[hidden]') && el.getClientRects().length > 0);
+}
+
+function topDialog() {
+  const avatar = document.querySelector('.avatar-overlay');
+  if (avatar) return avatar;
+  const layers = [
+    ['gaycheck-overlay', 'show'],
+    ['confirm-backdrop', 'open'],
+    ['vibe-modal-backdrop', 'open'],
+    ['import-review-backdrop', 'open'],
+    ['import-desc-backdrop', 'open'],
+    ['edit-msg-backdrop', 'open'],
+    ['new-char-choice-backdrop', 'open'],
+    ['char-modal-backdrop', 'open'],
+    ['browse-backdrop', 'open'],
+    ['char-profile-backdrop', 'open'],
+    ['settings-panel', 'open'],
+    ['rosie-panel', 'open'],
+    ['char-sheet', 'open'],
+  ];
+  for (const [id, className] of layers) {
+    const el = document.getElementById(id);
+    if (el?.classList.contains(className)) return el;
+  }
+  return null;
+}
+
+const dialogTriggers = new Map();
+function rememberTrigger(id) {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active !== document.body) dialogTriggers.set(id, active);
+}
+function restoreTrigger(id) {
+  const trigger = dialogTriggers.get(id);
+  dialogTriggers.delete(id);
+  if (trigger && document.contains(trigger)) trigger.focus({ preventScroll: true });
 }
 
 // ─────────────────────────────────────────────
@@ -420,7 +509,7 @@ function openSettings() {
   populateSettingsForm();
   panel.classList.add('open');
   document.getElementById('settings-overlay').classList.add('visible');
-  document.querySelector('.screen.active').inert = true;
+  syncPageInert();
   document.getElementById('btn-close-settings').focus({ preventScroll: true });
 }
 
@@ -430,7 +519,7 @@ function closeSettings() {
   if (autoSaveTimer !== null) void saveSettings({ silent: true });
   panel.classList.remove('open');
   document.getElementById('settings-overlay').classList.remove('visible');
-  document.querySelector('.screen.active').inert = false;
+  syncPageInert();
   settingsTrigger?.focus({ preventScroll: true });
   settingsTrigger = null;
 }
@@ -525,6 +614,8 @@ function populateSettingsForm() {
   document.getElementById('persona-name').value        = settings.persona?.name        || '';
   document.getElementById('persona-desc').value        = settings.persona?.description || '';
   document.getElementById('ooc-enabled').checked       = settings.oocEnabled ?? true;
+  const syncKey = document.getElementById('hidden-sync-key');
+  if (syncKey) syncKey.value = settings.hiddenSyncKey || '';
 
   updateProviderUI(provider);
 
@@ -569,6 +660,13 @@ async function saveSettings({ silent = false, close = false } = {}) {
   formApiKeys[curProvider] = curKey;
 
   const previousPersona = settings.persona;
+  let hiddenSyncKey = document.getElementById('hidden-sync-key')?.value.trim() || '';
+  if (hiddenSyncKey === LEAKED_KV_SECRET) {
+    hiddenSyncKey = '';
+    const syncField = document.getElementById('hidden-sync-key');
+    if (syncField) syncField.value = '';
+    toast('That sync key was published in the site source. Create a new one in Cloudflare.', 'error', 6000);
+  }
   settings = {
     ...settings,
     id:          'app',
@@ -576,6 +674,7 @@ async function saveSettings({ silent = false, close = false } = {}) {
     apiKey:      curKey,
     apiKeys:     { ...formApiKeys },
     visionKey:   document.getElementById('vision-key').value.trim(),
+    hiddenSyncKey,
     model,
     temperature: parseFloat(document.getElementById('temperature').value),
     oocEnabled:  document.getElementById('ooc-enabled').checked,
@@ -924,7 +1023,10 @@ function openCharModal(charId = null) {
   renderAvatarPreview(prev, charAvatarData, document.getElementById('char-name').value);
 
   restoreCharDraft();
+  rememberTrigger('char-modal-backdrop');
   backdrop.classList.add('open');
+  syncPageInert();
+  document.getElementById('char-name').focus({ preventScroll: true });
 }
 
 function closeCharModal() {
@@ -932,6 +1034,8 @@ function closeCharModal() {
   editingCharId  = null;
   charAvatarData = null;
   clearCharDraft();
+  syncPageInert();
+  restoreTrigger('char-modal-backdrop');
 }
 
 // ── Character form draft (survives refresh) ───────────────────────────────────
@@ -992,16 +1096,28 @@ function loadSpotifyField(url) {
   }
 }
 
+function artworkUrl(value) {
+  const src = safeImageSrc(value);
+  if (!src.startsWith('https:')) return '';
+  try {
+    const host = new URL(src).hostname.toLowerCase();
+    if (host === 'mzstatic.com' || host.endsWith('.mzstatic.com')) return src;
+  } catch { /* ignore */ }
+  return '';
+}
+
 function setSpotifySelection(spotifyUrl, label, artUrl) {
-  document.getElementById('char-spotify').value = spotifyUrl;
+  const music = normalizeMusicUrl(spotifyUrl);
+  document.getElementById('char-spotify').value = music ? music.href : '';
   const searchInput = document.getElementById('char-spotify-search');
   const results     = document.getElementById('spotify-results');
   const artEl       = document.getElementById('spotify-sel-art');
   const textEl      = document.getElementById('spotify-sel-text');
   results.innerHTML = '';
   searchInput.style.display = 'none';
-  if (artUrl) { artEl.src = artUrl; artEl.style.display = ''; }
-  else { artEl.style.display = 'none'; }
+  const art = artworkUrl(artUrl);
+  if (art) { artEl.src = art; artEl.style.display = ''; }
+  else { artEl.removeAttribute('src'); artEl.style.display = 'none'; }
   textEl.textContent = label;
   document.getElementById('spotify-selected').style.display = 'flex';
 }
@@ -1023,18 +1139,30 @@ async function searchSongItunes(query) {
     tracks.forEach(track => {
       const row = document.createElement('div');
       row.className = 'spotify-result-row';
-      row.innerHTML = `
-        <img src="${track.artworkUrl60}" alt="" />
-        <div class="spotify-result-info">
-          <div class="spotify-result-track">${escapeHtml(track.trackName)}</div>
-          <div class="spotify-result-artist">${escapeHtml(track.artistName)}</div>
-        </div>`;
-      row.addEventListener('mousedown', async (e) => {
+      const art = artworkUrl(track.artworkUrl60);
+      if (art) {
+        const img = document.createElement('img');
+        img.src = art;
+        img.alt = '';
+        row.appendChild(img);
+      }
+      const info = document.createElement('div');
+      info.className = 'spotify-result-info';
+      const trackEl = document.createElement('div');
+      trackEl.className = 'spotify-result-track';
+      trackEl.textContent = track.trackName || 'Untitled';
+      const artistEl = document.createElement('div');
+      artistEl.className = 'spotify-result-artist';
+      artistEl.textContent = track.artistName || '';
+      info.appendChild(trackEl);
+      info.appendChild(artistEl);
+      row.appendChild(info);
+      row.addEventListener('mousedown', (e) => {
         e.preventDefault();
-        const label = `${track.trackName} — ${track.artistName}`;
-        // trackViewUrl is already an Apple Music link — use it immediately
-        if (track.trackViewUrl) {
-          setSpotifySelection(track.trackViewUrl, label, track.artworkUrl60);
+        const label = `${track.trackName || 'Untitled'} — ${track.artistName || ''}`.replace(/ — $/, '');
+        const music = normalizeMusicUrl(track.trackViewUrl);
+        if (music) {
+          setSpotifySelection(music.href, label, art);
           return;
         }
         results.innerHTML = '<div class="spotify-result-msg">Couldn\'t find a playable link — paste one above.</div>';
@@ -1169,6 +1297,7 @@ function openCharProfile(charId) {
   updatePersonaLabel();
 
   document.getElementById('char-profile-backdrop').classList.add('open');
+  syncPageInert();
   document.getElementById('btn-profile-chat').focus({ preventScroll: true });
 }
 
@@ -1176,6 +1305,7 @@ function closeCharProfile() {
   document.getElementById('char-profile-backdrop').classList.remove('open');
   document.getElementById('persona-picker').classList.remove('open');
   profileCharId = null;
+  syncPageInert();
   profileTrigger?.focus({ preventScroll: true });
   profileTrigger = null;
 }
@@ -1204,12 +1334,13 @@ function updatePersonaLabel() {
 // AVATAR HELPERS
 // ─────────────────────────────────────────────
 function renderAvatarPreview(el, avatarData, name, alt = name || 'Avatar') {
-  if (!avatarData) {
+  const src = safeImageSrc(avatarData);
+  if (!src) {
     el.textContent = initials(name);
     return;
   }
   const img = document.createElement('img');
-  img.src = avatarData;
+  img.src = src;
   img.alt = alt;
   el.replaceChildren(img);
 }
@@ -1221,8 +1352,9 @@ function applyChatBg() {
   const layer = document.getElementById('chat-bg-layer');
   if (!layer) return;
   const bg = settings.chatBg;
-  if (bg?.data) {
-    layer.style.backgroundImage = `url(${bg.data})`;
+  const image = safeCssImage(bg?.data);
+  if (image) {
+    layer.style.backgroundImage = image;
     layer.style.opacity = '1';
     layer.style.filter = `blur(${bg.blur ?? 4}px)`;
   } else {
@@ -1235,12 +1367,7 @@ function applyChatBg() {
 function updateChatBgThumb() {
   const el = document.getElementById('chat-bg-thumb');
   if (!el) return;
-  const bg = settings.chatBg;
-  if (bg?.data) {
-    el.style.backgroundImage = `url(${bg.data})`;
-  } else {
-    el.style.backgroundImage = '';
-  }
+  el.style.backgroundImage = safeCssImage(settings.chatBg?.data);
 }
 
 // ─────────────────────────────────────────────
@@ -1323,37 +1450,74 @@ async function openChat(charId, usePersona = true, { fromHistory = false } = {})
   setupMusicPlayer(char.spotifyUrl);
 }
 
-function toMusicEmbed(url) {
+const MUSIC_HOSTS = {
+  'open.spotify.com': 'spotify',
+  'spotify.com': 'spotify',
+  'music.apple.com': 'apple',
+  'www.youtube.com': 'youtube',
+  'youtube.com': 'youtube',
+  'm.youtube.com': 'youtube',
+  'music.youtube.com': 'youtube',
+  'youtu.be': 'youtube',
+  'www.deezer.com': 'deezer',
+  'deezer.com': 'deezer',
+  'www.tidal.com': 'tidal',
+  'tidal.com': 'tidal',
+  'listen.tidal.com': 'tidal',
+};
+
+function normalizeMusicUrl(raw) {
   try {
-    const u = new URL(url);
-    const h = u.hostname;
-    const onDomain = domain => h === domain || h.endsWith('.' + domain);
-    // Spotify
-    if (onDomain('spotify.com')) {
-      const path = u.pathname.replace(/^\//, '');
-      return { type: 'iframe', src: `https://open.spotify.com/embed/${path}?utm_source=oembed` };
-    }
-    // Apple Music
-    if (h === 'music.apple.com') {
-      const src = `https://embed.music.apple.com${u.pathname}${u.search}`;
-      return { type: 'iframe', src };
-    }
-    // YouTube / YouTube Music
-    if (onDomain('youtube.com') || h === 'youtu.be') {
-      const vid = u.searchParams.get('v') || u.pathname.split('/').pop();
-      if (vid) return { type: 'iframe', src: `https://www.youtube.com/embed/${vid}?autoplay=0` };
-    }
-    // Deezer
-    if (onDomain('deezer.com')) {
-      const parts = u.pathname.split('/').filter(Boolean);
-      if (parts.length >= 2) return { type: 'iframe', src: `https://widget.deezer.com/widget/dark/${parts[0]}/${parts[1]}` };
-    }
-    // Tidal
-    if (onDomain('tidal.com')) {
-      return { type: 'iframe', src: `https://embed.tidal.com${u.pathname}` };
-    }
-    return null;
+    const url = new URL(String(raw).trim());
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    if (url.username || url.password) return null;
+    url.protocol = 'https:';
+    url.hash = '';
+    if (!MUSIC_HOSTS[url.hostname.toLowerCase()]) return null;
+    return url;
   } catch { return null; }
+}
+
+function toMusicEmbed(raw) {
+  const url = typeof raw === 'string' ? normalizeMusicUrl(raw) : raw;
+  if (!url) return null;
+  const kind = MUSIC_HOSTS[url.hostname.toLowerCase()];
+  if (kind === 'spotify') {
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'embed') parts.shift();
+    const [type, id] = parts;
+    if (!/^(track|album|playlist|episode|show|artist)$/.test(type || '')) return null;
+    if (!/^[A-Za-z0-9]+$/.test(id || '')) return null;
+    return `https://open.spotify.com/embed/${type}/${id}?utm_source=oembed`;
+  }
+  if (kind === 'apple') {
+    if (!/^\/[a-z]{2}\/(album|song|playlist|artist|music-video)\/[A-Za-z0-9._~%+-]+(?:\/\d+)?\/?$/.test(url.pathname)) return null;
+    const kept = new URLSearchParams();
+    for (const [key, value] of url.searchParams) {
+      if (/^[A-Za-z0-9_-]{1,20}$/.test(key) && /^[A-Za-z0-9_-]{1,40}$/.test(value)) kept.append(key, value);
+    }
+    const search = kept.toString();
+    return `https://embed.music.apple.com${url.pathname}${search ? `?${search}` : ''}`;
+  }
+  if (kind === 'youtube') {
+    let vid = url.hostname === 'youtu.be'
+      ? url.pathname.split('/').filter(Boolean)[0]
+      : url.searchParams.get('v');
+    if (!vid && /\/(embed|shorts|live)\//.test(url.pathname)) vid = url.pathname.split('/').filter(Boolean).pop();
+    if (!vid || !/^[A-Za-z0-9_-]{6,32}$/.test(vid)) return null;
+    return `https://www.youtube.com/embed/${vid}?autoplay=0`;
+  }
+  const parts = url.pathname.split('/').filter(Boolean);
+  if (kind === 'deezer' || kind === 'tidal') {
+    const types = kind === 'deezer' ? /^(track|album|playlist|artist)$/ : /^(track|album|playlist)$/;
+    const type = parts.find(part => types.test(part));
+    const id = type ? parts[parts.indexOf(type) + 1] : '';
+    if (!type || !/^\d+$/.test(id || '')) return null;
+    return kind === 'deezer'
+      ? `https://widget.deezer.com/widget/dark/${type}/${id}`
+      : `https://embed.tidal.com/${type}/${id}`;
+  }
+  return null;
 }
 
 function setupMusicPlayer(musicUrl) {
@@ -1371,18 +1535,17 @@ function setupMusicPlayer(musicUrl) {
   const old = player.querySelector('audio');
   if (old) old.remove();
 
-  if (!musicUrl) return;
-  let url;
-  try { url = new URL(musicUrl); } catch { return; }
-  if (!['http:', 'https:'].includes(url.protocol)) return;
+  const url = normalizeMusicUrl(musicUrl);
+  if (!url) return;
 
-  const embed = toMusicEmbed(url.href);
+  const embed = toMusicEmbed(url);
   openLink.href = url.href;
+  openLink.rel = 'noopener noreferrer';
   openLink.style.display = 'flex';
 
-  if (embed?.type === 'iframe') {
+  if (embed) {
     iframe.style.display = '';
-    iframe.src = embed.src;
+    iframe.src = embed;
   }
 
   btn.style.display = '';
@@ -1404,11 +1567,20 @@ function updateChatHeader() {
 }
 
 function showAvatarOverlay(src, name) {
+  const safe = safeImageSrc(src);
+  if (!safe) return;
   const ov = document.createElement('div');
   ov.className = 'avatar-overlay';
-  renderAvatarPreview(ov, src, name);
-  ov.addEventListener('click', () => ov.remove());
+  ov.tabIndex = -1;
+  ov.setAttribute('role', 'dialog');
+  ov.setAttribute('aria-modal', 'true');
+  ov.setAttribute('aria-label', name ? `${name} avatar` : 'Avatar');
+  renderAvatarPreview(ov, safe, name);
+  const close = () => { ov.remove(); syncPageInert(); };
+  ov.addEventListener('click', close);
   document.body.appendChild(ov);
+  syncPageInert();
+  ov.focus({ preventScroll: true });
 }
 
 // ─────────────────────────────────────────────
@@ -1951,12 +2123,20 @@ function openEditMessage(index) {
   document.getElementById('edit-msg-input').value = msg.content;
   document.getElementById('btn-save-edit-msg').textContent =
     msg.role === 'assistant' ? 'Save' : 'Save & Resend';
+  rememberTrigger('edit-msg-backdrop');
   document.getElementById('edit-msg-backdrop').classList.add('open');
+  syncPageInert();
+  document.getElementById('edit-msg-input').focus({ preventScroll: true });
 }
 
 function closeEditMessage() {
+  const wasOpen = document.getElementById('edit-msg-backdrop').classList.contains('open');
   document.getElementById('edit-msg-backdrop').classList.remove('open');
   editMsgIndex = null;
+  if (wasOpen) {
+    syncPageInert();
+    restoreTrigger('edit-msg-backdrop');
+  }
 }
 
 // Bot replies are edited in place: the new text replaces the stored reply,
@@ -2305,7 +2485,7 @@ async function init() {
   document.getElementById('btn-save-settings').addEventListener('click', () => saveSettings({ close: true }));
 
   // Auto-save whenever any settings field changes
-  ['api-key', 'vision-key', 'persona-name', 'persona-desc', 'custom-model'].forEach(id => {
+  ['api-key', 'vision-key', 'persona-name', 'persona-desc', 'custom-model', 'hidden-sync-key'].forEach(id => {
     document.getElementById(id).addEventListener('input', scheduleAutoSave);
   });
   document.getElementById('model-select').addEventListener('change', scheduleAutoSave);
@@ -2414,14 +2594,14 @@ async function init() {
     const file = e.target.files[0];
     if (!file) return;
     e.target.value = '';
-    file.text().then(text => {
+    file.text().then(async text => {
       try {
         const data = JSON.parse(text);
         if (!Array.isArray(data.hiddenBots)) throw new Error('Invalid hidden list file.');
-        const existing = new Set(JSON.parse(localStorage.getItem('hidden-discover') || '[]'));
-        data.hiddenBots.forEach(id => existing.add(id));
-        localStorage.setItem('hidden-discover', JSON.stringify([...existing]));
+        const existing = new Set(localHiddenIds());
+        data.hiddenBots.forEach(id => { if (typeof id === 'string') existing.add(id); });
         if (data.discoverState) localStorage.setItem('discover-state', JSON.stringify(data.discoverState));
+        await saveHiddenBots(existing);
         toast(`Hidden list imported — ${data.hiddenBots.length} bots merged.`, 'success');
         loadDailyDiscovery();
       } catch (err) { toast('Import failed: ' + friendlyError(err), 'error', 6000); }
@@ -2430,17 +2610,20 @@ async function init() {
 
   // ── Character modal ──────────────────────────
   document.getElementById('btn-new-character').addEventListener('click', () => {
+    rememberTrigger('new-char-choice-backdrop');
     document.getElementById('new-char-choice-backdrop').classList.add('open');
+    syncPageInert();
+    document.getElementById('choice-manual').focus({ preventScroll: true });
   });
   document.getElementById('new-char-choice-backdrop').addEventListener('click', (e) => {
-    if (e.target === e.currentTarget) e.currentTarget.classList.remove('open');
+    if (e.target === e.currentTarget) closeChoiceModal();
   });
   document.getElementById('choice-manual').addEventListener('click', () => {
-    document.getElementById('new-char-choice-backdrop').classList.remove('open');
+    closeChoiceModal();
     openCharModal();
   });
   document.getElementById('choice-import').addEventListener('click', () => {
-    document.getElementById('new-char-choice-backdrop').classList.remove('open');
+    closeChoiceModal();
     openImportDesc();
   });
   document.getElementById('btn-close-char-modal').addEventListener('click', closeCharModal);
@@ -2457,10 +2640,11 @@ async function init() {
     clearTimeout(spotifySearchTimer);
     const results = document.getElementById('spotify-results');
     if (!q) { results.innerHTML = ''; return; }
-    // Direct Spotify URL paste
-    if (q.includes('open.spotify.com/')) {
+    if (/^https?:\/\//i.test(q) || /spotify\.com|music\.apple\.com|youtube\.com|youtu\.be|deezer\.com|tidal\.com/i.test(q)) {
+      const music = normalizeMusicUrl(q);
       results.innerHTML = '';
-      setSpotifySelection(q, '♫ Spotify link', null);
+      if (music) setSpotifySelection(music.href, '♫ Music link', null);
+      else results.innerHTML = '<div class="spotify-result-msg">Paste a Spotify, Apple Music, YouTube, Deezer, or Tidal link.</div>';
       return;
     }
     spotifySearchTimer = setTimeout(() => searchSongItunes(q), 400);
@@ -2600,12 +2784,44 @@ async function init() {
   });
 
   document.addEventListener('keydown', event => {
+    if (event.key === 'Tab') {
+      const dialog = topDialog();
+      if (!dialog || dialog.id === 'rosie-panel') return;
+      const items = focusableIn(dialog);
+      if (!items.length) { event.preventDefault(); return; }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const inside = dialog.contains(document.activeElement);
+      if (event.shiftKey && (!inside || document.activeElement === first)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (!inside || document.activeElement === last)) {
+        event.preventDefault();
+        first.focus();
+      }
+      return;
+    }
     if (event.key !== 'Escape' || event.defaultPrevented) return;
+    const avatar = document.querySelector('.avatar-overlay');
+    if (avatar) { avatar.remove(); syncPageInert(); return; }
+    const gaycheck = document.getElementById('gaycheck-overlay');
+    if (gaycheck.classList.contains('show')) {
+      gaycheck.classList.remove('show');
+      syncPageInert();
+      return;
+    }
     const closers = [
       ['confirm-backdrop', () => document.getElementById('btn-confirm-cancel').click()],
+      ['vibe-modal-backdrop', closeVibeModal],
+      ['import-review-backdrop', closeImportReview],
+      ['import-desc-backdrop', closeImportDesc],
       ['edit-msg-backdrop', closeEditMessage],
+      ['new-char-choice-backdrop', closeChoiceModal],
+      ['char-modal-backdrop', closeCharModal],
+      ['browse-backdrop', closeBrowse],
       ['char-profile-backdrop', closeCharProfile],
       ['settings-panel', closeSettings],
+      ['rosie-panel', closeRosie],
       ['char-sheet', closeCharSheet],
     ];
     const panel = closers.find(([id]) => document.getElementById(id).classList.contains('open'));
@@ -2660,19 +2876,12 @@ async function init() {
   loadDiscoverState();
   loadDailyDiscovery();
 
-  // Poll KV every 15 seconds and hide any newly-hidden bots without a full reload
+  // Poll the shared hide list and drop any newly-hidden cards without a reload.
   setInterval(async () => {
-    if (!WORKER_BASE || KV_TOKEN === 'REPLACE_ME') return;
     try {
-      const res = await fetch(`${WORKER_BASE}?kv=hidden`, { headers: { 'X-KV-Token': KV_TOKEN } });
-      if (!res.ok) return;
-      const kvList = await res.json();
-      const local = JSON.parse(localStorage.getItem('hidden-discover') || '[]');
-      const merged = new Set([...kvList, ...local]);
-      localStorage.setItem('hidden-discover', JSON.stringify([...merged]));
-      // Hide any cards currently visible that are in the merged set
-      merged.forEach(path => {
-        document.querySelectorAll(`.discover-card[data-path="${path}"]`).forEach(el => el.remove());
+      const merged = await getHiddenBots();
+      document.querySelectorAll('.discover-card').forEach(el => {
+        if (merged.has(el.dataset.path)) el.remove();
       });
     } catch { /* silent */ }
   }, 15000);
@@ -2693,13 +2902,26 @@ async function init() {
 // ─────────────────────────────────────────────
 function openImportDesc() {
   document.getElementById('import-desc-input').value = '';
+  rememberTrigger('import-desc-backdrop');
   document.getElementById('import-desc-backdrop').classList.add('open');
+  syncPageInert();
+  document.getElementById('import-desc-input').focus({ preventScroll: true });
 }
 function closeImportDesc() {
+  const wasOpen = document.getElementById('import-desc-backdrop').classList.contains('open');
   document.getElementById('import-desc-backdrop').classList.remove('open');
+  if (wasOpen) {
+    syncPageInert();
+    restoreTrigger('import-desc-backdrop');
+  }
 }
 function closeImportReview() {
+  const wasOpen = document.getElementById('import-review-backdrop').classList.contains('open');
   document.getElementById('import-review-backdrop').classList.remove('open');
+  if (wasOpen) {
+    syncPageInert();
+    restoreTrigger('import-review-backdrop');
+  }
 }
 
 async function processImportDesc() {
@@ -2750,7 +2972,7 @@ Return ONLY the JSON object, no markdown, no explanation.`;
 
     if (!response.ok) {
       const err = await response.json().catch(() => ({}));
-      throw new Error(err?.error?.message || `HTTP ${response.status}`);
+      throw new Error(safeProviderErrorMessage(err?.error?.message, settings.apiKey) || `HTTP ${response.status}`);
     }
 
     const data    = await response.json();
@@ -2768,7 +2990,10 @@ Return ONLY the JSON object, no markdown, no explanation.`;
     document.getElementById('review-opening').value     = parsed.openingMessage || '';
 
     closeImportDesc();
+    rememberTrigger('import-review-backdrop');
     document.getElementById('import-review-backdrop').classList.add('open');
+    syncPageInert();
+    document.getElementById('btn-review-apply').focus({ preventScroll: true });
 
   } catch (err) {
     toast(friendlyError(err), 'error', 6000);
@@ -2835,14 +3060,21 @@ let rosieStreaming = false;
 
 function toggleRosie() {
   const panel = document.getElementById('rosie-panel');
+  const opening = !panel.classList.contains('open');
+  if (opening) rememberTrigger('rosie-panel');
   panel.classList.toggle('open');
-  if (panel.classList.contains('open') && !mobileQuery.matches) {
+  if (opening && !mobileQuery.matches) {
     document.getElementById('rosie-input').focus();
+  } else if (!opening) {
+    restoreTrigger('rosie-panel');
   }
 }
 
 function closeRosie() {
-  document.getElementById('rosie-panel').classList.remove('open');
+  const panel = document.getElementById('rosie-panel');
+  if (!panel.classList.contains('open')) return;
+  panel.classList.remove('open');
+  restoreTrigger('rosie-panel');
 }
 
 function appendRosieMsg(role, content) {
@@ -2916,8 +3148,8 @@ async function sendRosieMessage() {
 
     if (!response.ok) {
       const errBody = await response.json().catch(() => ({}));
-      const msg = errBody?.error?.message || errBody?.message || `HTTP ${response.status}`;
-      if (response.status === 401) throw new Error(`API key rejected — open Settings and check your key is saved correctly.`);
+      const msg = safeProviderErrorMessage(errBody?.error?.message || errBody?.message, apiKey) || `HTTP ${response.status}`;
+      if (response.status === 401) throw new Error('API key rejected — open Settings and check your key is saved correctly.');
       throw new Error(msg);
     }
 
@@ -2987,8 +3219,10 @@ function showGayCheck() {
   return new Promise(resolve => {
     const overlay = document.getElementById('gaycheck-overlay');
     overlay.classList.add('show');
+    syncPageInert();
     setTimeout(() => {
       overlay.classList.remove('show');
+      syncPageInert();
       resolve();
     }, 3000);
   });
@@ -2997,6 +3231,22 @@ function showGayCheck() {
 // ─────────────────────────────────────────────
 // VIBE PICKER
 // ─────────────────────────────────────────────
+function closeChoiceModal() {
+  const backdrop = document.getElementById('new-char-choice-backdrop');
+  if (!backdrop.classList.contains('open')) return;
+  backdrop.classList.remove('open');
+  syncPageInert();
+  restoreTrigger('new-char-choice-backdrop');
+}
+
+function closeVibeModal() {
+  const backdrop = document.getElementById('vibe-modal-backdrop');
+  if (!backdrop.classList.contains('open')) return;
+  backdrop.classList.remove('open');
+  syncPageInert();
+  restoreTrigger('vibe-modal-backdrop');
+}
+
 async function showVibePicker() {
   // Validate the form first — don't show picker if fields are missing
   const name        = document.getElementById('char-name').value.trim();
@@ -3014,7 +3264,10 @@ async function showVibePicker() {
   // Reset to question state
   document.getElementById('vibe-question').style.display  = '';
   document.getElementById('vibe-response').style.display  = 'none';
+  rememberTrigger('vibe-modal-backdrop');
   document.getElementById('vibe-modal-backdrop').classList.add('open');
+  syncPageInert();
+  document.getElementById('vibe-fluff').focus({ preventScroll: true });
 }
 
 async function handleVibePick(type) {
@@ -3033,7 +3286,13 @@ async function handleVibePick(type) {
 
   // Save after a moment then close
   setTimeout(async () => {
-    document.getElementById('vibe-modal-backdrop').classList.remove('open');
+    const backdrop = document.getElementById('vibe-modal-backdrop');
+    const wasOpen = backdrop.classList.contains('open');
+    backdrop.classList.remove('open');
+    if (wasOpen) {
+      syncPageInert();
+      restoreTrigger('vibe-modal-backdrop');
+    }
     await saveCharacter();
   }, 1600);
 }
@@ -3041,19 +3300,10 @@ async function handleVibePick(type) {
 // ─────────────────────────────────────────────
 // CHUB.AI BROWSE
 // ─────────────────────────────────────────────
-const CHUB_PROXY        = isLocal
-  ? 'https://corsproxy.io/?'
-  : 'https://chub-proxy.alyssa-a85.workers.dev/?url=';
 const WORKER_BASE       = 'https://chub-proxy.alyssa-a85.workers.dev';
-const KV_TOKEN          = 'aly-hidden-2026'; // must match KV_SECRET in your Worker env vars
-const CAI_SERVER        = 'https://cai-proxy-production.up.railway.app';
+const LEAKED_KV_SECRET  = 'aly-hidden-2026'; // public git history — never send this
 const CHUB_API          = 'https://api.chub.ai';
-const CHUB_REQUIRE_TOPICS = [
-  'yaoi', 'gay', 'bl', 'boys love', "boys' love", "boys' love", 'mlm',
-  'slash', 'male x male', 'm/m', 'mm', 'bara',
-  'gay romance', 'gay male', 'homoerotic', 'homosexual',
-  'gay nsfw', 'gay sex',
-];
+const HIDDEN_ID         = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,180}$/;
 
 const CHUB_BLOCK_TOPICS = [
   // Female characters
@@ -3134,11 +3384,7 @@ function _mapJaiChar(c) {
   return {
     fullPath:   `jai:${c.id}`,
     name:       c.name || 'Unknown',
-    tagline:    (() => {
-      const d = document.createElement('div');
-      d.innerHTML = (c.description || '').replace(/<[^>]*>/g, ' ');
-      return d.textContent.replace(/<<[^>]*>>/g, '').replace(/\s+/g, ' ').trim();
-    })(),
+    tagline:    htmlToText(c.description || ''),
     topics:     (() => { const all = (c.tags || []).map(t => t.slug).filter(Boolean); return slugs.includes('mlm') ? ['mlm', ...all.filter(s => s !== 'mlm')] : all; })(),
     _jai:       true,
     _jaiAvatar: `https://ella.janitorai.com/bot-avatars/${c.avatar}`,
@@ -3151,8 +3397,11 @@ async function fetchJaiChars() {
   if (_jaiCache && Date.now() - _jaiCacheAt < JAI_TTL) return _jaiCache;
   const pages = await Promise.allSettled(
     [1, 2, 3, 4, 5].map(p => {
-      const u = `https://janitorai.com/hampter/characters?page=${p}&mode=nsfw&sort=popular`;
-      return fetch(`${WORKER_BASE}?url=${encodeURIComponent(u)}`).then(r => r.json());
+      const u = new URL('https://janitorai.com/hampter/characters');
+      u.searchParams.set('page', String(p));
+      u.searchParams.set('mode', 'nsfw');
+      u.searchParams.set('sort', 'popular');
+      return proxyJson(u.href);
     })
   );
   const seen  = new Set();
@@ -3174,11 +3423,31 @@ function isDeadDove(topics = []) {
   return DEAD_DOVE_TAGS.some(tag => lower.some(t => t === tag || t.includes(tag)));
 }
 
+function proxyUrl(target) {
+  const url = new URL(target);
+  if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Blocked URL.');
+  return `${WORKER_BASE}?url=${encodeURIComponent(url.href)}`;
+}
+
+async function proxyJson(target) {
+  const res = await fetch(proxyUrl(target));
+  if (!res.ok) {
+    throw new Error(res.status === 403
+      ? 'The site blocked the proxy (403).'
+      : `HTTP ${res.status}`);
+  }
+  const text = await res.text();
+  try { return JSON.parse(text); }
+  catch { throw new Error('The server did not return JSON.'); }
+}
+
 async function chubFetch(path) {
-  const proxyUrl = `${CHUB_PROXY}${encodeURIComponent(CHUB_API + path)}`;
-  const res = await fetch(proxyUrl);
+  const target = new URL(path, CHUB_API);
+  if (target.origin !== CHUB_API) throw new Error('Blocked request.');
+  const res = await fetch(proxyUrl(target.href));
   if (!res.ok) {
     const body = await res.text().catch(() => '');
+    if (res.status === 429) throw new Error('Chub is rate-limiting requests. Wait a minute and try again.');
     throw new Error(`${res.status} — ${body.slice(0, 300) || 'no details'}`);
   }
   return res.json();
@@ -3189,24 +3458,27 @@ async function chubFetch(path) {
 // then the CHUB_FALLBACK_TAGS (most ratings first). A tag's next page is only
 // downloaded when that tag has no characters left waiting to be merged.
 function makeChubTagMerger(baseParams, seen = new Set()) {
-  const cursors = CHUB_MLM_TAGS.map(tag => ({ tag, tier: CHUB_FALLBACK_TAGS.includes(tag) ? 1 : 0, page: 0, done: false, fails: 0, queue: [] }));
+  const cursors = CHUB_MLM_TAGS.map(tag => ({ tag, tier: CHUB_FALLBACK_TAGS.includes(tag) ? 1 : 0, page: 0, done: false, fails: 0, retryAt: 0, queue: [] }));
   const merger = {
     error: null,
     get done() { return cursors.every(c => c.done && !c.queue.length); },
-    // Next unseen character, or null when Chub is out of results, the request
-    // budget ({ left: n }) is used up, or a request failed (retried next call).
+    // Next unseen character, or null when Chub is out of results or the
+    // request budget ({ left: n }) is used up. Tags are fetched two at a
+    // time so one shared proxy IP is less likely to be rate-limited, and a
+    // failed tag no longer throws away the tags that succeeded.
     async next(budget) {
+      const ready = c => !c.done && !c.queue.length && !(c.retryAt > Date.now());
       for (;;) {
         // Work on the first tier that still has characters to give
         const live = cursors.filter(c => !c.done || c.queue.length);
         if (!live.length) return null;
         const tier   = Math.min(...live.map(c => c.tier));
         const active = live.filter(c => c.tier === tier);
-        const empty  = active.filter(c => !c.done && !c.queue.length);
-        if (empty.length) {
-          if (budget.left < empty.length) return null;
-          budget.left -= empty.length;
-          const results = await Promise.allSettled(empty.map(c => chubFetch(`/search?${new URLSearchParams({
+        const empty  = active.filter(ready);
+        if (empty.length && budget.left > 0) {
+          const batch = empty.slice(0, Math.min(2, budget.left));
+          budget.left -= batch.length;
+          const results = await Promise.allSettled(batch.map(c => chubFetch(`/search?${new URLSearchParams({
             ...baseParams,
             page:         c.page + 1,
             page_size:    CHUB_TAG_FETCH_SIZE,
@@ -3214,12 +3486,11 @@ function makeChubTagMerger(baseParams, seen = new Set()) {
             tags:         c.tag,
             exclude_tags: CHUB_EXCLUDE_TAGS,
           })}`)));
-          let failed = false;
           results.forEach((r, i) => {
-            const c = empty[i];
+            const c = batch[i];
             if (r.status === 'rejected') {
               merger.error = r.reason;
-              failed = true;
+              c.retryAt = Date.now() + 4000;
               if (++c.fails >= 3) c.done = true; // give up on a tag that keeps failing
               return;
             }
@@ -3230,9 +3501,13 @@ function makeChubTagMerger(baseParams, seen = new Set()) {
             c.queue.push(...nodes);
             if (nodes.length < CHUB_TAG_FETCH_SIZE) c.done = true; // short page = last page
           });
-          if (failed) return null;
+          if (active.some(ready) && budget.left > 0) {
+            await new Promise(resolve => setTimeout(resolve, 250));
+            continue;
+          }
         }
-        // Only merge once every unfinished tag has a head, so the order stays correct
+        // Highest-rated character among tags that returned results. A tag that
+        // failed this round is skipped instead of discarding the others.
         let best = null;
         for (const c of active) {
           if (c.queue.length && (!best || (c.queue[0].ratingCount || 0) > (best.queue[0].ratingCount || 0))) best = c;
@@ -3249,11 +3524,14 @@ function makeChubTagMerger(baseParams, seen = new Set()) {
 }
 
 function openBrowse() {
+  rememberTrigger('browse-backdrop');
   document.getElementById('browse-backdrop').classList.add('open');
+  syncPageInert();
   if (mobileQuery.matches) {
     document.getElementById('rosie-toggle').style.display = 'none';
     document.body.style.position = 'fixed';
     document.body.style.width = '100%';
+    document.getElementById('btn-close-browse').focus({ preventScroll: true });
   } else {
     document.getElementById('browse-search-input').focus();
   }
@@ -3265,6 +3543,8 @@ function closeBrowse() {
   document.body.style.position = '';
   document.body.style.width = '';
   hideBrowseProfile();
+  syncPageInert();
+  restoreTrigger('browse-backdrop');
 }
 
 async function browseSearch() {
@@ -3383,8 +3663,7 @@ async function checkAvatarIsFemale(avatarUrl) {
   if (cache[avatarUrl] !== undefined) return cache[avatarUrl] === 'f';
 
   try {
-    const proxyUrl = `https://chub-proxy.alyssa-a85.workers.dev?url=${encodeURIComponent(avatarUrl)}`;
-    const resp = await fetch(proxyUrl, { signal: AbortSignal.timeout(8000) });
+    const resp = await fetch(proxyUrl(avatarUrl), { signal: AbortSignal.timeout(8000) });
     if (!resp.ok) return false;
     const blob = await resp.blob();
     const objUrl = URL.createObjectURL(blob);
@@ -3457,10 +3736,12 @@ function renderBrowseGrid(nodes, grid) {
     const avatarEl = document.createElement('div');
     avatarEl.className = 'browse-card-avatar';
     const img = document.createElement('img');
-    img.src = `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`;
+    const safeAvatar = safeImageSrc(avatarSrc);
     img.alt = node.name || '';
     img.onerror = () => { avatarEl.textContent = initials(node.name); };
-    avatarEl.appendChild(img);
+    if (safeAvatar) img.src = safeAvatar;
+    else avatarEl.textContent = initials(node.name);
+    if (safeAvatar) avatarEl.appendChild(img);
 
     const info = document.createElement('div');
     info.className = 'browse-card-info';
@@ -3512,11 +3793,16 @@ function showBrowseProfile(node) {
 
   const avatarEl = document.createElement('div');
   avatarEl.className = 'bprofile-avatar';
-  const img = document.createElement('img');
-  img.src = node._jai ? node._jaiAvatar : `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`;
-  img.alt = node.name || '';
-  img.onerror = () => { avatarEl.textContent = initials(node.name); };
-  avatarEl.appendChild(img);
+  const profileAvatar = safeImageSrc(node._jai ? node._jaiAvatar : `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`);
+  if (profileAvatar) {
+    const img = document.createElement('img');
+    img.src = profileAvatar;
+    img.alt = node.name || '';
+    img.onerror = () => { avatarEl.textContent = initials(node.name); };
+    avatarEl.appendChild(img);
+  } else {
+    avatarEl.textContent = initials(node.name);
+  }
   profile.appendChild(avatarEl);
 
   const nameEl = document.createElement('div');
@@ -3610,38 +3896,70 @@ function renderBrowsePagination() {
 
 // ─── DAILY DISCOVERY (PC home screen) ────────────────────────────────────────
 
-async function getHiddenBots() {
-  // Try KV first (syncs across devices), fall back to localStorage
-  if (WORKER_BASE && KV_TOKEN !== 'REPLACE_ME') {
-    try {
-      const res = await fetch(`${WORKER_BASE}?kv=hidden`, {
-        headers: { 'X-KV-Token': KV_TOKEN },
-      });
-      if (res.ok) {
-        const kvList = await res.json();
-        const local = JSON.parse(localStorage.getItem('hidden-discover') || '[]');
-        const merged = new Set([...kvList, ...local]);
-        localStorage.setItem('hidden-discover', JSON.stringify([...merged]));
-        return merged;
-      }
-    } catch (e) { /* fall through to localStorage */ }
-  }
-  try { return new Set(JSON.parse(localStorage.getItem('hidden-discover') || '[]')); }
-  catch { return new Set(); }
+function localHiddenIds() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('hidden-discover') || '[]');
+    return Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string') : [];
+  } catch { return []; }
 }
 
-async function saveHiddenBots(hiddenSet) {
-  const arr = [...hiddenSet];
-  localStorage.setItem('hidden-discover', JSON.stringify(arr));
-  if (WORKER_BASE && KV_TOKEN !== 'REPLACE_ME') {
-    try {
-      await fetch(`${WORKER_BASE}?kv=hidden`, {
-        method:  'POST',
-        headers: { 'X-KV-Token': KV_TOKEN, 'Content-Type': 'application/json' },
-        body:    JSON.stringify(arr),
-      });
-    } catch (e) { /* best effort */ }
+function normalizeHiddenIds(value) {
+  if (!Array.isArray(value)) return [];
+  const ids = [];
+  const seen = new Set();
+  for (const id of value) {
+    if (typeof id !== 'string' || !HIDDEN_ID.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
   }
+  return ids;
+}
+
+function hiddenSyncToken() {
+  const token = (settings.hiddenSyncKey || '').trim();
+  if (!token || token === LEAKED_KV_SECRET) return '';
+  return token;
+}
+
+let hiddenPullDisabled = false;
+async function getHiddenBots() {
+  // The shared list is readable without a token once the updated worker is
+  // deployed. Writes need the sync key, which is never shipped in this file.
+  // A 401 means the live worker is still the old one (it required the leaked
+  // token). Stop asking until the next page load.
+  let remote = [];
+  if (WORKER_BASE && !hiddenPullDisabled) {
+    try {
+      const res = await fetch(`${WORKER_BASE}?kv=hidden`);
+      if (res.status === 401) hiddenPullDisabled = true;
+      else if (res.ok) remote = normalizeHiddenIds(await res.json());
+    } catch { /* keep the on-device list */ }
+  }
+  const local = localHiddenIds();
+  const merged = new Set([...remote, ...local]);
+  if (remote.some(id => !local.includes(id))) {
+    try { localStorage.setItem('hidden-discover', JSON.stringify([...merged])); } catch { /* storage full */ }
+  }
+  return merged;
+}
+
+let hiddenSyncWarned = false;
+async function saveHiddenBots(hiddenSet) {
+  const arr = [...hiddenSet].filter(id => typeof id === 'string');
+  localStorage.setItem('hidden-discover', JSON.stringify(arr));
+  const token = hiddenSyncToken();
+  if (!WORKER_BASE || !token) return;
+  try {
+    const res = await fetch(`${WORKER_BASE}?kv=hidden`, {
+      method:  'POST',
+      headers: { 'X-KV-Token': token, 'Content-Type': 'application/json' },
+      body:    JSON.stringify(normalizeHiddenIds(arr)),
+    });
+    if (res.status === 401 && !hiddenSyncWarned) {
+      hiddenSyncWarned = true;
+      toast('Sync key was rejected. Set a new one in Settings after rotating it in Cloudflare.', 'error', 6000);
+    }
+  } catch { /* best effort */ }
 }
 
 
@@ -3798,16 +4116,15 @@ function renderDiscoverGrid(nodes, grid) {
 
     const img = document.createElement('img');
     img.alt = node.name || '';
-    if (node._jai) {
-      img.src = node._jaiAvatar || '';
-    } else {
-      img.src = `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`;
-    }
-
     const fallback = document.createElement('div');
     fallback.className = 'discover-card-initials';
     fallback.textContent = initials(node.name);
     fallback.style.display = 'none';
+    const discoverAvatar = safeImageSrc(node._jai
+      ? (node._jaiAvatar || '')
+      : `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`);
+    if (discoverAvatar) img.src = discoverAvatar;
+    else { img.style.display = 'none'; fallback.style.display = 'flex'; }
 
     img.onerror = () => { img.style.display = 'none'; fallback.style.display = 'flex'; };
     imgWrap.appendChild(img);
@@ -3898,8 +4215,12 @@ function renderDiscoverGrid(nodes, grid) {
 }
 
 function renderDiscoverPagination() {
-  const el = document.getElementById('discover-pagination');
-  el.innerHTML = '';
+  fillDiscoverPager(document.getElementById('discover-pagination'));
+  fillDiscoverPager(document.getElementById('discover-pagination-bottom'));
+}
+
+function fillDiscoverPager(el) {
+  el.replaceChildren();
 
   const prevBtn = document.createElement('button');
   prevBtn.className = 'btn-secondary';
@@ -3928,16 +4249,17 @@ function renderDiscoverPagination() {
     input.min = '1';
     input.value = dailyPage;
     input.className = 'discover-page-input';
+    input.setAttribute('aria-label', 'Jump to page');
     info.replaceWith(input);
     input.select();
     const go = async () => {
       const val = parseInt(input.value, 10);
-      if (val >= 1) await goToDiscoverPage(val);
-      else input.replaceWith(info);
+      if (val >= 1 && document.body.contains(input)) await goToDiscoverPage(val);
+      else if (document.body.contains(input)) input.replaceWith(info);
     };
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') go();
-      if (e.key === 'Escape') input.replaceWith(info);
+      if (e.key === 'Escape') { e.stopPropagation(); input.replaceWith(info); }
     });
     input.addEventListener('blur', go);
   });
@@ -3950,19 +4272,7 @@ function renderDiscoverPagination() {
     if (dailyHasMore) await goToDiscoverPage(dailyPage + 1);
   });
 
-  el.appendChild(prevBtn);
-  el.appendChild(info);
-  el.appendChild(nextBtn);
-
-  const bottom = document.getElementById('discover-pagination-bottom');
-  bottom.innerHTML = '';
-  bottom.appendChild(el.cloneNode(true));
-  bottom.querySelectorAll('button')[0]?.addEventListener('click', async () => {
-    if (dailyPage > 1) await goToDiscoverPage(dailyPage - 1);
-  });
-  bottom.querySelectorAll('button')[1]?.addEventListener('click', async () => {
-    if (dailyHasMore) await goToDiscoverPage(dailyPage + 1);
-  });
+  el.append(prevBtn, info, nextBtn);
 }
 
 function parsePngCharaData(buffer) {
@@ -4111,8 +4421,7 @@ async function importJaiChar(_id, name, avatarUrl, description, btn) {
     let avatarB64 = null;
     if (avatarUrl) {
       try {
-        const proxyUrl = `${WORKER_BASE}?url=${encodeURIComponent(avatarUrl)}`;
-        avatarB64 = await compressImageToBase64(proxyUrl);
+        avatarB64 = await compressImageToBase64(proxyUrl(avatarUrl));
       } catch { avatarB64 = null; }
     }
 
@@ -4122,8 +4431,8 @@ async function importJaiChar(_id, name, avatarUrl, description, btn) {
     let defHidden   = false;
     let jaiTags     = [];
     try {
-      const jaiUrl = `https://janitorai.com/hampter/characters/${_id}`;
-      const detail = await fetch(`${WORKER_BASE}?url=${encodeURIComponent(jaiUrl)}`).then(r => r.json());
+      const jaiUrl = new URL(`https://janitorai.com/hampter/characters/${encodeURIComponent(_id)}`);
+      const detail = await proxyJson(jaiUrl.href);
       jaiTags        = (detail.tags || []).map(t => t.slug).filter(Boolean);
       if (detail.showdefinition === true) {
         personality = detail.personality || '';
@@ -4176,11 +4485,16 @@ async function syncJaiDefinitions() {
     if ((char.personality || '').length > 500) continue;
 
     try {
-      const res  = await fetch(`https://janitorai.com/hampter/characters?page=1&mode=sfw&sort=popular&search=${encodeURIComponent(char.name)}`).then(r => r.json());
+      const searchUrl = new URL('https://janitorai.com/hampter/characters');
+      searchUrl.searchParams.set('page', '1');
+      searchUrl.searchParams.set('mode', 'sfw');
+      searchUrl.searchParams.set('sort', 'popular');
+      searchUrl.searchParams.set('search', char.name);
+      const res = await proxyJson(searchUrl.href);
       const match = (res.data || []).find(c => c.name.trim().toLowerCase() === char.name.trim().toLowerCase());
       if (!match) { notFound++; continue; }
 
-      const detail = await fetch(`https://janitorai.com/hampter/characters/${match.id}`).then(r => r.json());
+      const detail = await proxyJson(new URL(`https://janitorai.com/hampter/characters/${encodeURIComponent(match.id)}`).href);
       const jTags = (detail.tags || []).map(t => t.slug).filter(Boolean);
       if (detail.showdefinition === true && detail.personality) {
         char.personality = detail.personality;
@@ -4191,7 +4505,15 @@ async function syncJaiDefinitions() {
       } else {
         hidden++;
       }
-    } catch { notFound++; }
+    } catch (err) {
+      if (/blocked the proxy|did not return JSON|HTTP 403/.test(err?.message || '')) {
+        btn.disabled = false;
+        btn.textContent = 'Sync J.AI Definitions';
+        toast('J.AI blocked the lookup, so definitions were not synced.', 'error', 6000);
+        return;
+      }
+      notFound++;
+    }
   }
 
   btn.disabled = false;

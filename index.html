@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=41" />
+  <link rel="stylesheet" href="style.css?v=42" />
 </head>
 <body>
 
@@ -120,9 +120,9 @@
 
     <!-- ===== CHARACTER SHEET (mobile) ===== -->
     <div id="char-sheet-backdrop"></div>
-    <div id="char-sheet">
+    <div id="char-sheet" role="dialog" aria-modal="true" aria-labelledby="char-sheet-title">
       <div id="char-sheet-header">
-        <h2>My Characters</h2>
+        <h2 id="char-sheet-title">My Characters</h2>
         <button class="icon-btn" id="btn-close-chars" aria-label="Close my characters">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M18 6 6 18M6 6l12 12"/>
@@ -316,6 +316,11 @@
 
       <section class="settings-section">
         <h3>Data</h3>
+        <div class="form-group">
+          <label for="hidden-sync-key">Hidden-list sync key</label>
+          <input type="password" id="hidden-sync-key" placeholder="Cloudflare KV_SECRET" autocomplete="off" />
+          <p class="field-hint">Paste the new Cloudflare secret so this device can update the shared Discover hide list. Leave blank to keep hides on this device only. The old key was published with the site and no longer works.</p>
+        </div>
         <div class="btn-row">
           <button class="btn-secondary" id="btn-export">Export Data</button>
           <button class="btn-secondary" id="btn-import">Import Data</button>
@@ -339,15 +344,15 @@
 
   <!-- ===== CHARACTER MODAL ===== -->
   <div class="modal-backdrop" id="char-modal-backdrop">
-    <div class="modal" id="char-modal">
+    <div class="modal" id="char-modal" role="dialog" aria-modal="true" aria-labelledby="char-modal-title">
       <div class="modal-header">
-        <button class="icon-btn" id="btn-back-char-modal" title="Back">
+        <button class="icon-btn" id="btn-back-char-modal" title="Back" aria-label="Back">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M19 12H5M12 5l-7 7 7 7"/>
           </svg>
         </button>
         <h2 id="char-modal-title">New Character</h2>
-        <button class="icon-btn" id="btn-close-char-modal">
+        <button class="icon-btn" id="btn-close-char-modal" aria-label="Close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M18 6 6 18M6 6l12 12"/>
           </svg>
@@ -404,7 +409,7 @@
 
   <!-- ===== CONFIRM DIALOG ===== -->
   <div class="modal-backdrop" id="confirm-backdrop">
-    <div class="modal confirm-modal">
+    <div class="modal confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-message">
       <div class="modal-body">
         <p id="confirm-message">Are you sure?</p>
       </div>
@@ -417,10 +422,10 @@
 
   <!-- ===== EDIT MESSAGE MODAL ===== -->
   <div class="modal-backdrop" id="edit-msg-backdrop">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="edit-msg-title">
       <div class="modal-header">
-        <h2>Edit Message</h2>
-        <button class="icon-btn" id="btn-close-edit-msg">
+        <h2 id="edit-msg-title">Edit Message</h2>
+        <button class="icon-btn" id="btn-close-edit-msg" aria-label="Close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M18 6 6 18M6 6l12 12"/>
           </svg>
@@ -438,9 +443,9 @@
 
   <!-- ===== NEW CHARACTER CHOICE MODAL ===== -->
   <div class="modal-backdrop" id="new-char-choice-backdrop">
-    <div class="modal new-char-choice-modal">
+    <div class="modal new-char-choice-modal" role="dialog" aria-modal="true" aria-labelledby="choice-heading">
       <div class="modal-body new-char-choice-body">
-        <p class="choice-heading">new character ✨</p>
+        <p class="choice-heading" id="choice-heading">new character ✨</p>
         <p class="choice-sub">how do you wanna build them?</p>
         <div class="choice-btn-row">
           <button class="choice-btn manual" id="choice-manual">
@@ -460,15 +465,15 @@
 
   <!-- ===== IMPORT FROM DESCRIPTION MODAL ===== -->
   <div class="modal-backdrop" id="import-desc-backdrop">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="import-desc-title">
       <div class="modal-header">
-        <button class="icon-btn" id="btn-back-import-desc" title="Back">
+        <button class="icon-btn" id="btn-back-import-desc" title="Back" aria-label="Back">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M19 12H5M12 5l-7 7 7 7"/>
           </svg>
         </button>
-        <h2>Import from Description</h2>
-        <button class="icon-btn" id="btn-close-import-desc">
+        <h2 id="import-desc-title">Import from Description</h2>
+        <button class="icon-btn" id="btn-close-import-desc" aria-label="Close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M18 6 6 18M6 6l12 12"/>
           </svg>
@@ -490,9 +495,9 @@
 
   <!-- ===== IMPORT REVIEW MODAL ===== -->
   <div class="modal-backdrop" id="import-review-backdrop">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="import-review-title">
       <div class="modal-header">
-        <h2>Does this look right? 👀</h2>
+        <h2 id="import-review-title">Does this look right? 👀</h2>
       </div>
       <div class="modal-body">
         <p style="color:var(--text-secondary);font-size:13px;">Here's what the AI pulled from your description. Hit <strong style="color:var(--text-primary)">Looks good!</strong> to fill the form, or go back and paste more detail.</p>
@@ -518,10 +523,10 @@
 
   <!-- ===== SFW/NSFW PICKER MODAL ===== -->
   <div class="modal-backdrop" id="vibe-modal-backdrop">
-    <div class="modal vibe-modal">
+    <div class="modal vibe-modal" role="dialog" aria-modal="true" aria-labelledby="vibe-heading">
       <div class="modal-body vibe-modal-body">
         <div id="vibe-question">
-          <p class="vibe-heading">wait, ALY! 🌸</p>
+          <p class="vibe-heading" id="vibe-heading">wait, ALY! 🌸</p>
           <p class="vibe-sub">is this a fluff or a sexy character?</p>
           <div class="vibe-btn-row">
             <button class="vibe-btn fluff" id="vibe-fluff">
@@ -539,16 +544,16 @@
     </div>
   </div>
 
-  <div id="rosie-panel">
+  <div id="rosie-panel" role="dialog" aria-modal="true" aria-labelledby="rosie-title">
     <div id="rosie-panel-header">
       <div class="rosie-header-identity">
         <span class="rosie-header-icon">🌸</span>
         <div>
-          <div class="rosie-header-name">Rosie</div>
+          <div class="rosie-header-name" id="rosie-title">Rosie</div>
           <div class="rosie-header-sub">your RP helper · powered by Claude</div>
         </div>
       </div>
-      <button class="icon-btn" id="btn-close-rosie">
+      <button class="icon-btn" id="btn-close-rosie" aria-label="Close Rosie">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
           <path d="M18 6 6 18M6 6l12 12"/>
         </svg>
@@ -571,10 +576,10 @@
   </div>
 
   <!-- ===== GAY CHECK BLOCK OVERLAY ===== -->
-  <div id="gaycheck-overlay">
+  <div id="gaycheck-overlay" role="alertdialog" aria-modal="true" aria-labelledby="gaycheck-stop">
     <div id="gaycheck-box">
       <div class="gaycheck-siren">🚨🚨🚨</div>
-      <div class="gaycheck-stop">STOP!</div>
+      <div class="gaycheck-stop" id="gaycheck-stop">STOP!</div>
       <div class="gaycheck-nope">NOPE. NOT ALLOWED.</div>
       <div class="gaycheck-msg">
         this site is for <strong>males loving males</strong> ONLY, bestie 💅<br/>
@@ -585,15 +590,15 @@
 
   <!-- ===== CHARACTER PROFILE MODAL ===== -->
   <div class="modal-backdrop" id="char-profile-backdrop">
-    <div class="modal char-profile-modal">
+    <div class="modal char-profile-modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
       <div class="modal-header">
         <button class="icon-btn profile-back-btn" id="btn-back-char-profile" title="Back">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M19 12H5M12 5l-7 7 7 7"/>
           </svg>
         </button>
-        <h2>Character Profile</h2>
-        <button class="icon-btn" id="btn-close-char-profile">
+        <h2 id="profile-title">Character Profile</h2>
+        <button class="icon-btn" id="btn-close-char-profile" aria-label="Close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M18 6 6 18M6 6l12 12"/>
           </svg>
@@ -623,7 +628,7 @@
 
   <!-- ===== CHUB.AI BROWSE MODAL ===== -->
   <div class="modal-backdrop" id="browse-backdrop">
-    <div class="modal browse-modal">
+    <div class="modal browse-modal" role="dialog" aria-modal="true" aria-labelledby="browse-title">
       <div class="modal-header">
         <div class="browse-header-start">
           <button class="icon-btn" id="btn-browse-back" style="display:none" title="Back to results">
@@ -631,16 +636,16 @@
               <path d="M19 12H5M12 5l-7 7 7 7"/>
             </svg>
           </button>
-          <h2>Browse Characters 🌸</h2>
+          <h2 id="browse-title">Browse Characters 🌸</h2>
         </div>
-        <button class="icon-btn" id="btn-close-browse">
+        <button class="icon-btn" id="btn-close-browse" aria-label="Close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M18 6 6 18M6 6l12 12"/>
           </svg>
         </button>
       </div>
       <div class="browse-filter-bar">
-        <input type="text" id="browse-search-input" placeholder="Search characters…" autocomplete="off" />
+        <input type="text" id="browse-search-input" aria-label="Search characters to import" placeholder="Search characters…" autocomplete="off" />
         <label class="browse-nsfw-label" title="Include NSFW characters">
           <input type="checkbox" id="browse-nsfw" checked />
           <span>NSFW</span>
@@ -658,7 +663,7 @@
     </div>
   </div>
 
-  <script src="script.js?v=103"></script>
+  <script src="script.js?v=104"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
