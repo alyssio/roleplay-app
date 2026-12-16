@@ -2666,22 +2666,20 @@ input[type="range"] {
    INTRO
    Tuned for portrait phones (about 360–390px wide).
    Tweaks, all on #world-intro:
-     --intro-streak-duration   how long the light streaks fall
-     --intro-title-delay       when the title starts forming
-     --intro-title-duration    title fade / condense
-     --intro-enter-delay       when the button appears (keep this short)
-     --intro-enter-duration    button fade
+     --intro-title-delay       when the title letters start
+     --intro-title-duration    each letter's drift
+     --intro-enter-delay       when the button starts (keep this short)
+     --intro-enter-duration    button drift
      --intro-flight-ms         title move into the header, in milliseconds
      --intro-hot / --intro-blush / --intro-mist / --intro-glow
-   The header title uses the same gradient as .app-title.
+   The header title uses the same gradient as the intro letters.
    ============================================================ */
 #world-intro {
-  --intro-streak-duration: 1.22s;
-  --intro-title-duration: 0.82s;
-  --intro-title-delay: 0.34s;
-  --intro-enter-delay: 0.2s;
-  --intro-enter-duration: 0.32s;
-  --intro-flight-ms: 680;
+  --intro-title-duration: 0.92s;
+  --intro-title-delay: 0.22s;
+  --intro-enter-delay: 0.48s;
+  --intro-enter-duration: 0.9s;
+  --intro-flight-ms: 1200;
   --intro-hot: var(--accent);
   --intro-blush: #ffb3d1;
   --intro-mist: #fff7fb;
@@ -2691,6 +2689,7 @@ input[type="range"] {
   inset: 0;
   z-index: 850;
   overflow: hidden;
+  background: #0f0f0f;
   color: var(--text-primary);
   cursor: pointer;
   user-select: none;
@@ -2702,63 +2701,82 @@ input[type="range"] {
 #world-intro.is-leaving { pointer-events: none; }
 html:not(.has-intro) #world-intro { display: none; }
 html.has-intro #app-title { visibility: hidden; }
+html.has-intro .intro-copy { opacity: 1; }
 html.has-intro #confirm-backdrop.open { z-index: 1002; }
 
 .intro-backdrop,
+.intro-shimmer,
 .intro-glow,
-.intro-streaks,
-.intro-petals { position: absolute; inset: 0; pointer-events: none; }
+.intro-motes { position: absolute; pointer-events: none; }
 .intro-backdrop {
+  inset: 0;
   background:
-    radial-gradient(ellipse at 50% 44%, rgba(255, 45, 120, 0.14), transparent 62%),
-    var(--bg-base);
+    radial-gradient(ellipse at 50% 42%, rgba(255, 45, 120, 0.16), transparent 58%),
+    #0f0f0f;
 }
-.intro-glow {
-  inset: auto;
+.intro-shimmer {
   left: 50%;
-  top: 43%;
-  width: min(78vw, 300px);
-  height: min(78vw, 300px);
-  transform: translate(-50%, -50%);
+  top: 40%;
+  width: 130vmax;
+  height: 130vmax;
+  margin-left: -65vmax;
+  margin-top: -65vmax;
+  border-radius: 50%;
+  background: radial-gradient(circle at 42% 46%, rgba(255, 45, 120, 0.4), rgba(255, 179, 209, 0.14) 38%, transparent 66%);
+  filter: blur(26px);
+  opacity: 0;
+  animation: intro-shimmer 16s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+}
+.intro-motes {
+  inset: 0;
+  overflow: hidden;
+  contain: paint;
+}
+.intro-mote {
+  --sway: 14px;
+  --rise: -34px;
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: var(--s, 3px);
+  height: var(--s, 3px);
+  border-radius: var(--radius-full);
+  background: var(--intro-mist);
+  opacity: 0;
+  animation: intro-mote var(--dur, 12s) var(--d, 0s) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate both;
+}
+.intro-mote:nth-child(even) { --sway: -16px; }
+.intro-mote:nth-child(3n) { --rise: -22px; background: var(--intro-blush); }
+.intro-mote:nth-child(4n) { --rise: -46px; background: var(--intro-hot); }
+.intro-glow {
+  left: 50%;
+  top: 44%;
+  width: min(84vw, 320px);
+  height: min(84vw, 320px);
+  margin-left: calc(min(84vw, 320px) * -0.5);
+  margin-top: calc(min(84vw, 320px) * -0.5);
   background: radial-gradient(circle, var(--intro-glow) 0%, transparent 68%);
   opacity: 0;
-  animation: intro-fade var(--intro-title-duration) var(--intro-title-delay) ease both;
+  animation:
+    intro-glow-in 1.35s 0.12s cubic-bezier(0.22, 0.8, 0.3, 1) both,
+    intro-glow-breathe 8s 1.47s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
 }
-.intro-streaks,
-.intro-petals { overflow: hidden; contain: paint; }
-
-.intro-streak {
-  position: absolute;
-  top: 0;
-  left: var(--x);
-  width: var(--w, 1.5px);
-  height: var(--h, 30vh);
-  border-radius: var(--radius-full);
-  background: linear-gradient(to bottom, transparent 0%, var(--c, #fff) 38%, var(--c, #fff) 62%, transparent 100%);
-  opacity: 0;
-  animation: intro-streak var(--dur, var(--intro-streak-duration)) var(--d, 0s) ease-in both;
+@keyframes intro-shimmer {
+  from { opacity: 0.34; transform: translate3d(-4%, -2%, 0) scale(1); }
+  to { opacity: 0.62; transform: translate3d(5%, 3%, 0) scale(1.07); }
 }
-@keyframes intro-streak {
-  0% { opacity: 0; transform: translate3d(0, -50%, 0); }
-  18% { opacity: 1; }
-  100% { opacity: 0; transform: translate3d(0, 108vh, 0); }
+@keyframes intro-mote {
+  0% { opacity: 0; transform: translate3d(0, 16px, 0); }
+  42% { opacity: 0.85; }
+  100% { opacity: 0.12; transform: translate3d(var(--sway), var(--rise), 0); }
 }
-
-.intro-petal {
-  position: absolute;
-  top: 0;
-  left: var(--x);
-  width: var(--s, 8px);
-  height: calc(var(--s, 8px) * 0.7);
-  border-radius: 80% 0 80% 0;
-  background: var(--c, var(--intro-blush));
-  opacity: 0;
-  animation: intro-petal var(--dur, 1.8s) var(--d, 0s) linear both;
+@keyframes intro-glow-in {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 0.82; transform: scale(1); }
 }
-@keyframes intro-petal {
-  0% { opacity: 0; transform: translate3d(0, -12vh, 0) rotate(0deg); }
-  16% { opacity: 0.8; }
-  100% { opacity: 0; transform: translate3d(var(--drift, 12px), 112vh, 0) rotate(210deg); }
+@keyframes intro-glow-breathe {
+  from { opacity: 0.7; transform: scale(1); }
+  to { opacity: 0.95; transform: scale(1.05); }
 }
 
 .intro-copy {
@@ -2780,9 +2798,10 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   font-size: 1.45rem;
   line-height: 1;
   opacity: 0;
-  animation: intro-fade var(--intro-title-duration) var(--intro-title-delay) ease both;
+  animation: intro-mark-in 1.05s 0.06s cubic-bezier(0.22, 0.85, 0.3, 1) both;
 }
 .intro-title {
+  position: relative;
   display: inline-block;
   max-width: calc(100% - 4px);
   margin-bottom: 22px;
@@ -2792,39 +2811,96 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   line-height: 1.15;
   letter-spacing: -0.02em;
   white-space: nowrap;
-  opacity: 0;
-  animation: intro-title-in var(--intro-title-duration) var(--intro-title-delay) cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-.intro-title.is-settled {
-  animation: none;
-  opacity: 1;
-  letter-spacing: -0.02em;
-  transform: none;
+.intro-title-glow {
+  position: absolute;
+  z-index: 0;
+  left: 50%;
+  top: 54%;
+  width: 168%;
+  height: 3.4em;
+  transform: translate3d(-50%, -50%, 0);
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, rgba(255, 45, 120, 0.55) 0%, rgba(255, 133, 179, 0.2) 46%, transparent 74%);
+  opacity: 0;
+  animation:
+    intro-title-glow-in 1.15s var(--intro-title-delay) cubic-bezier(0.22, 0.8, 0.3, 1) both,
+    intro-title-glow-breathe 3.8s calc(var(--intro-title-delay) + 1.15s) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
 }
 .intro-title-text {
+  position: relative;
+  z-index: 1;
   display: inline-block;
-  background: linear-gradient(135deg, #ff2d78, #ff85b3, #ffb3d1, #ff4fa0);
+  animation: intro-title-focus 1.15s var(--intro-title-delay) cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+.intro-letter {
+  display: inline-block;
+  background-image: linear-gradient(135deg, #ff2d78, #ff85b3, #ffb3d1, #ff4fa0);
+  background-repeat: no-repeat;
+  background-size: 68vw 100%;
+  background-position: calc(var(--i) * -0.5em) 50%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
+  opacity: 0;
+  transform-origin: 50% 60%;
+  animation: intro-letter-in var(--intro-title-duration) cubic-bezier(0.22, 0.9, 0.3, 1.04) both;
+  animation-delay: calc(var(--intro-title-delay) + (var(--i) * 40ms));
 }
-@keyframes intro-title-in {
-  from { opacity: 0; letter-spacing: 0.18em; transform: translate3d(0, 12px, 0); }
-  to { opacity: 1; letter-spacing: -0.02em; transform: translate3d(0, 0, 0); }
+.intro-title.is-settled,
+.intro-title.is-settled .intro-title-text,
+.intro-title.is-settled .intro-letter {
+  animation: none;
+  opacity: 1;
+  filter: none;
+  transform: none;
+  letter-spacing: -0.02em;
+}
+.intro-title.is-settled .intro-title-glow {
+  animation: none;
+  opacity: 0;
+  filter: none;
+}
+@keyframes intro-mark-in {
+  0% { opacity: 0; transform: translate3d(0, 14px, 0); filter: blur(8px); }
+  28% { filter: blur(0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); }
+}
+@keyframes intro-title-focus {
+  from { filter: blur(10px); }
+  to { filter: blur(0); }
+}
+@keyframes intro-letter-in {
+  from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes intro-title-glow-in {
+  from { opacity: 0; }
+  to { opacity: 0.7; }
+}
+@keyframes intro-title-glow-breathe {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.88; }
 }
 @keyframes intro-fade {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-@keyframes intro-rise {
-  from { opacity: 0; transform: translate3d(0, 8px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+@keyframes intro-enter-in {
+  0% { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.96); }
+  70% { opacity: 1; transform: translate3d(0, -3px, 0) scale(1.03); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes intro-hint-in {
+  from { opacity: 0; filter: blur(6px); }
+  to { opacity: 1; filter: blur(0); }
 }
 
 .intro-enter {
   appearance: none;
   -webkit-appearance: none;
+  -webkit-tap-highlight-color: transparent;
   min-height: 48px;
   min-width: 196px;
   padding: 0 22px;
@@ -2839,10 +2915,20 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   cursor: pointer;
   box-shadow: 0 8px 28px var(--accent-glow);
   opacity: 0;
-  animation: intro-rise var(--intro-enter-duration) var(--intro-enter-delay) ease both;
+  animation: intro-enter-in var(--intro-enter-duration) var(--intro-enter-delay) cubic-bezier(0.22, 0.85, 0.28, 1) both;
+}
+.intro-enter-press {
+  display: inline-block;
+  transform: scale(1);
+  transform-origin: center;
+  transition: transform 480ms cubic-bezier(0.34, 1.4, 0.64, 1);
 }
 .intro-enter:hover { background: var(--accent-hover); }
-.intro-enter:active { transform: scale(0.98); }
+.intro-enter:active .intro-enter-press {
+  transform: scale(0.94);
+  transition-duration: 90ms;
+  transition-timing-function: cubic-bezier(0.2, 0, 0.2, 1);
+}
 .intro-enter:focus-visible {
   outline: 3px solid #fff;
   outline-offset: 3px;
@@ -2854,7 +2940,7 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   font-size: 13px;
   line-height: 1.4;
   opacity: 0;
-  animation: intro-fade var(--intro-enter-duration) var(--intro-enter-delay) ease both;
+  animation: intro-hint-in 0.8s calc(var(--intro-enter-delay) + 0.22s) cubic-bezier(0.22, 0.8, 0.3, 1) both;
 }
 
 @media (max-height: 560px) {
@@ -2867,26 +2953,39 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .intro-streaks,
-  .intro-petals { display: none; }
+  .intro-shimmer,
+  .intro-motes { display: none; }
   .intro-glow,
+  .intro-title-glow,
   .intro-mark,
-  .intro-title,
+  .intro-letter,
   .intro-enter,
   .intro-hint {
     animation: intro-fade 0.2s ease both;
+    filter: none;
   }
+  .intro-title-text,
+  .intro-title.is-settled .intro-title-text {
+    animation: none;
+    opacity: 1;
+    filter: none;
+  }
+  .intro-enter-press { transition: none; }
 }
 
 @media (forced-colors: active) {
-  .intro-title-text {
+  .intro-letter {
     background: none;
     color: CanvasText;
     -webkit-text-fill-color: CanvasText;
   }
+  .intro-title-glow,
+  .intro-shimmer,
+  .intro-motes { display: none; }
   .intro-enter {
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
+    box-shadow: none;
   }
 }
