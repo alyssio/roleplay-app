@@ -505,12 +505,15 @@ function restoreTrigger(id) {
 
 // ─────────────────────────────────────────────
 // INTRO
-// Once per browser session (sessionStorage intro-seen). A reload in the same
-// tab skips it. The head script adds has-intro only when that flag is absent,
-// so a skipped load never paints the overlay. If sessionStorage throws, play.
+// Once per browser session (sessionStorage intro-seen), and only on the phone
+// layout (max-width: 600px). A reload in the same tab skips it. The head
+// script adds has-intro only when that flag is absent and the viewport is
+// narrow, so a skipped load — and every desktop load — never paints the
+// overlay. If sessionStorage throws, a phone still plays the intro.
 // Skip with the button, Escape, Enter, Space, or a tap on the backdrop.
-// The title flight is FLIP via the Web Animations API: the same element springs
-// into #app-title and crossfades onto it. prefers-reduced-motion fades instead.
+// The title flight is FLIP via the Web Animations API: the same element follows
+// a short arc into #app-title and crossfades onto it. prefers-reduced-motion
+// fades instead. The arc eases; it does not pass the header.
 // Timing and colors: #world-intro in style.css.
 // ─────────────────────────────────────────────
 const INTRO_SEEN_KEY = 'intro-seen';
@@ -528,7 +531,39 @@ function wait(ms) {
 function readIntroFlightMs(intro) {
   const raw = intro ? getComputedStyle(intro).getPropertyValue('--intro-flight-ms') : '';
   const ms = parseFloat(raw);
-  return Number.isFinite(ms) && ms >= 0 ? ms : 1200;
+  return Number.isFinite(ms) && ms >= 0 ? ms : 1000;
+}
+
+// A short sideways bow into the header, then a hold on the exact seat.
+// Along never passes 1, so the title cannot hop past the header.
+function introArcFrames(dx, dy, scale) {
+  const len = Math.hypot(dx, dy) || 1;
+  let nx = -dy / len;
+  let ny = dx / len;
+  if (nx < 0) { nx = -nx; ny = -ny; }
+  const bow = Math.min(14, len * 0.045);
+  const n = (v) => Math.round(v * 100) / 100;
+  const samples = [
+    [0, 0],
+    [0.22, 0.26],
+    [0.42, 0.52],
+    [0.62, 0.76],
+    [0.8, 0.94],
+    [0.9, 1],
+    [1, 1],
+  ];
+  return samples.map(([t, along], index) => {
+    const bowAmt = Math.sin(Math.min(along, 1) * Math.PI) * bow;
+    const x = dx * along + nx * bowAmt;
+    const y = dy * along + ny * bowAmt * 0.2;
+    const s = 1 + (scale - 1) * along;
+    const frame = {
+      offset: t,
+      transform: `translate3d(${n(x)}px, ${n(y)}px, 0) scale(${n(s)})`,
+    };
+    if (index < samples.length - 1) frame.easing = 'cubic-bezier(0.33, 0.15, 0.25, 1)';
+    return frame;
+  });
 }
 
 function paintIntroGradient(title) {
@@ -722,24 +757,12 @@ async function runDismiss() {
     { duration: Math.min(520, flightMs), easing: veilEase, fill: 'forwards' }
   );
 
-  const end = `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`;
-  const flight = title.animate([
-    {
-      transform: 'translate3d(0, 0, 0) scale(1)',
-      easing: 'cubic-bezier(0.4, 0.05, 0.2, 1)',
-    },
-    {
-      transform: end,
-      offset: 0.84,
-      easing: 'cubic-bezier(0.22, 0.6, 0.2, 1)',
-    },
-    { transform: end, offset: 1 },
-  ], {
+  const flight = title.animate(introArcFrames(dx, dy, scale), {
     duration: flightMs,
     fill: 'forwards',
   });
 
-  const handoffMs = Math.round(flightMs * 0.2);
+  const handoffMs = Math.round(flightMs * 0.12);
   await Promise.race([flight.finished.catch(() => {}), wait(Math.max(0, flightMs - handoffMs))]);
   if (introState === 'done') {
     title.style.willChange = '';

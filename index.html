@@ -2,11 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <script>
     (function () {
       try {
         if (sessionStorage.getItem('intro-seen') === '1') return;
       } catch (e) {}
+      // Phone layout only (same 600px break as the rest of the app). The class
+      // is set before first paint so a phone visit never flashes the site, and
+      // a wide screen never gets the class at all.
+      if (!window.matchMedia('(max-width: 600px)').matches) return;
       document.documentElement.classList.add('has-intro');
     })();
   </script>
@@ -22,7 +27,6 @@
     html.has-intro #app-title { visibility: hidden; }
     html.has-intro .intro-copy { opacity: 0; }
   </style>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
@@ -30,7 +34,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=50" />
+  <link rel="stylesheet" href="style.css?v=51" />
   <noscript>
     <style>
       #world-intro { display: none !important; }
@@ -795,7 +799,7 @@
       });
     })();
   </script>
-  <script src="script.js?v=111"></script>
+  <script src="script.js?v=112"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
