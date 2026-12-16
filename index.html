@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=42" />
+  <link rel="stylesheet" href="style.css?v=46" />
 </head>
 <body>
 
@@ -195,6 +195,12 @@
       <div class="frame-star frame-star--3">&#10022;</div>
 
       <p id="chat-status" role="status" hidden></p>
+      <div class="composer-tools">
+        <button type="button" id="btn-chat-thinking" class="thinking-pill" hidden aria-pressed="false">
+          <span aria-hidden="true">🧠</span>
+          <span class="thinking-pill-label">Off</span>
+        </button>
+      </div>
       <div class="input-area">
         <textarea
           id="message-input"
@@ -225,63 +231,63 @@
       </button>
     </div>
 
+    <nav class="settings-jump" aria-label="Settings sections">
+      <a href="#settings-roleplay">Roleplay</a>
+      <a href="#settings-rosie">Rosie</a>
+      <a href="#settings-persona">Persona</a>
+      <a href="#settings-appearance">Appearance</a>
+      <a href="#settings-images">Images</a>
+      <a href="#settings-sync">Sync</a>
+    </nav>
+
     <div class="panel-body">
 
-      <section class="settings-section">
-        <h3>User Persona</h3>
-        <div class="form-group">
-          <label>Your Avatar</label>
-          <div class="avatar-upload-row">
-            <div class="avatar-preview" id="user-avatar-preview"></div>
-            <button class="btn-secondary" id="btn-upload-user-avatar">Upload Image</button>
-            <input type="file" id="user-avatar-file" accept="image/*" style="display:none" />
-          </div>
-        </div>
-        <div class="form-group">
-          <label for="persona-name">Your Name</label>
-          <input type="text" id="persona-name" placeholder="e.g. Alex" />
-        </div>
-        <div class="form-group">
-          <label for="persona-desc">Short Description</label>
-          <textarea id="persona-desc" rows="3" placeholder="e.g. I am Alex, a curious adventurer…"></textarea>
-        </div>
-      </section>
-
-      <section class="settings-section">
-        <h3>AI / API</h3>
+      <details class="settings-section" id="settings-roleplay" open>
+        <summary>Roleplay AI</summary>
+        <p class="field-hint">The model that writes your chats.</p>
         <div class="form-group">
           <label for="provider-select">Provider</label>
           <select id="provider-select">
-            <option value="groq">Groq (free Llama 70B, no card) ⭐</option>
+            <option value="groq">Groq</option>
             <option value="google">Google AI Studio (free Gemini)</option>
             <option value="deepseek">DeepSeek (direct)</option>
             <option value="openrouter">OpenRouter</option>
           </select>
+          <p class="field-hint">Where roleplay replies come from.</p>
         </div>
         <div class="form-group">
           <label for="api-key" id="api-key-label">API Key</label>
           <input type="password" id="api-key" placeholder="sk-…" autocomplete="off" />
-        </div>
-        <div class="form-group" id="vision-key-group">
-          <label for="vision-key">Vision Key <span style="font-weight:400;opacity:0.6">(only if you chat on DeepSeek — a free OpenRouter key for the avatar female-filter)</span></label>
-          <input type="password" id="vision-key" placeholder="sk-or-… (leave blank to skip)" autocomplete="off" />
+          <p class="field-hint">Saved on this device only.</p>
         </div>
         <div class="form-group">
           <label for="model-select">Model</label>
           <select id="model-select">
-            <option value="deepseek-flash">DeepSeek Flash (latest)</option>
-            <option value="deepseek-chat">deepseek-chat (V3, best for RP)</option>
-            <option value="deepseek-reasoner">deepseek-reasoner (R1)</option>
+            <option value="deepseek-flash">DeepSeek V4.1 Flash — latest (recommended)</option>
+            <option value="deepseek-v4-pro">DeepSeek V4 Pro — smarter, pricier</option>
             <option value="custom">Custom…</option>
           </select>
+          <p class="field-hint">Flash is the newest DeepSeek model.</p>
         </div>
         <div class="form-group" id="custom-model-group" style="display:none">
           <label for="custom-model">Custom Model ID</label>
           <input type="text" id="custom-model" placeholder="model-name" />
+          <p class="field-hint">The exact id from your provider.</p>
+        </div>
+        <div class="form-group" id="thinking-group" style="display:none">
+          <label class="checkbox-label">
+            <input type="checkbox" id="thinking-enabled" />
+            <span class="checkbox-custom"></span>
+            <span class="checkbox-text">
+              Thinking
+              <span class="checkbox-hint" id="thinking-hint">Reason before replying. The reasoning stays out of the chat.</span>
+            </span>
+          </label>
         </div>
         <div class="form-group">
           <label for="temperature">Temperature <span id="temp-display">0.8</span></label>
           <input type="range" id="temperature" min="0.1" max="1.0" step="0.05" value="0.6" />
+          <p class="field-hint">Lower is steadier. Higher varies more.</p>
         </div>
         <div class="form-group">
           <label class="checkbox-label">
@@ -289,14 +295,70 @@
             <span class="checkbox-custom"></span>
             <span class="checkbox-text">
               Enable OOC commands
-              <span class="checkbox-hint">[OOC: talk to the bot directly, ask questions, give instructions]</span>
+              <span class="checkbox-hint">Start a line with [OOC:] to talk to the bot, not the character.</span>
             </span>
           </label>
         </div>
-      </section>
+      </details>
 
-      <section class="settings-section">
-        <h3>Chat Background</h3>
+      <details class="settings-section" id="settings-rosie" open>
+        <summary>Rosie</summary>
+        <p class="field-hint">Recommended uses Claude Opus 5.5 on OpenRouter when that key is saved. Otherwise she uses your roleplay model.</p>
+        <div class="form-group">
+          <label for="rosie-provider-select">Rosie's provider</label>
+          <select id="rosie-provider-select">
+            <option value="">Recommended</option>
+            <option value="groq">Groq</option>
+            <option value="google">Google AI Studio</option>
+            <option value="deepseek">DeepSeek (direct)</option>
+            <option value="openrouter">OpenRouter</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="rosie-api-key">Rosie's API key</label>
+          <input type="password" id="rosie-api-key" placeholder="Leave blank to reuse a saved key" autocomplete="off" />
+          <p class="field-hint">Leave blank to reuse a key you already saved.</p>
+        </div>
+        <div class="form-group">
+          <label for="rosie-model-select">Rosie's model</label>
+          <select id="rosie-model-select">
+            <option value="">Recommended</option>
+          </select>
+          <p class="field-hint">Blank keeps the recommendation for her provider.</p>
+        </div>
+        <div class="form-group" id="rosie-custom-model-group" style="display:none">
+          <label for="rosie-custom-model">Custom model ID</label>
+          <input type="text" id="rosie-custom-model" placeholder="provider/model" autocomplete="off" />
+        </div>
+      </details>
+
+      <details class="settings-section" id="settings-persona" open>
+        <summary>Persona</summary>
+        <p class="field-hint">Who you are in the chat. Characters can see this.</p>
+        <div class="form-group">
+          <label>Your Avatar</label>
+          <div class="avatar-upload-row">
+            <div class="avatar-preview" id="user-avatar-preview"></div>
+            <button class="btn-secondary" id="btn-upload-user-avatar">Upload Image</button>
+            <input type="file" id="user-avatar-file" accept="image/*" style="display:none" />
+          </div>
+          <p class="field-hint">Shown next to your messages.</p>
+        </div>
+        <div class="form-group">
+          <label for="persona-name">Your Name</label>
+          <input type="text" id="persona-name" placeholder="e.g. Alex" />
+          <p class="field-hint">The name characters use for you.</p>
+        </div>
+        <div class="form-group">
+          <label for="persona-desc">Short Description</label>
+          <textarea id="persona-desc" rows="3" placeholder="e.g. I am Alex, a curious adventurer…"></textarea>
+          <p class="field-hint">A line or two the bot can see.</p>
+        </div>
+      </details>
+
+      <details class="settings-section" id="settings-appearance" open>
+        <summary>Appearance</summary>
+        <p class="field-hint">The picture behind a chat.</p>
         <div class="form-group">
           <label>Background Image</label>
           <div class="avatar-upload-row">
@@ -311,33 +373,46 @@
         <div class="form-group">
           <label for="chat-bg-blur">Blur <span id="chat-bg-blur-display">4px</span></label>
           <input type="range" id="chat-bg-blur" min="0" max="20" step="1" value="4" />
+          <p class="field-hint">Softens the picture so text stays readable.</p>
         </div>
-      </section>
+      </details>
 
-      <section class="settings-section">
-        <h3>Data</h3>
+      <details class="settings-section" id="settings-images" open>
+        <summary>Images</summary>
+        <p class="field-hint">Used to check that an avatar is a guy before it is saved.</p>
+        <div class="form-group" id="vision-key-group">
+          <label for="vision-key">Vision key</label>
+          <input type="password" id="vision-key" placeholder="sk-or-… (leave blank to skip)" autocomplete="off" />
+          <p class="field-hint">A free OpenRouter key. Only needed when you chat on DeepSeek.</p>
+        </div>
+      </details>
+
+      <details class="settings-section" id="settings-sync" open>
+        <summary>Sync and backup</summary>
+        <p class="field-hint">Export keeps a copy. Sync shares the Discover hide list.</p>
         <div class="form-group">
           <label for="hidden-sync-key">Hidden-list sync key</label>
           <input type="password" id="hidden-sync-key" placeholder="Cloudflare KV_SECRET" autocomplete="off" />
-          <p class="field-hint">Paste the new Cloudflare secret so this device can update the shared Discover hide list. Leave blank to keep hides on this device only. The old key was published with the site and no longer works.</p>
+          <p class="field-hint">Cloudflare secret for the shared hide list. Blank keeps hides on this device. The old published key no longer works.</p>
         </div>
         <div class="btn-row">
           <button class="btn-secondary" id="btn-export">Export Data</button>
           <button class="btn-secondary" id="btn-import">Import Data</button>
           <input type="file" id="import-file" accept=".json" style="display:none" />
         </div>
-        <div class="btn-row" style="margin-top:8px">
+        <p class="field-hint">Characters, chats, and settings.</p>
+        <div class="btn-row">
           <button class="btn-secondary" id="btn-export-hidden">Export Hidden List</button>
           <label class="btn-secondary" id="btn-import-hidden-label" style="cursor:pointer">Import Hidden List
             <input type="file" id="import-hidden-file" accept=".json" style="display:none" />
           </label>
         </div>
-      </section>
+        <button class="btn-secondary full-width" id="btn-sync-jai">Sync J.AI Definitions</button>
+      </details>
 
     </div>
 
     <div class="panel-footer">
-      <button class="btn-secondary full-width" id="btn-sync-jai" style="margin-bottom:8px">Sync J.AI Definitions</button>
       <button class="btn-primary full-width" id="btn-save-settings">Save Settings</button>
     </div>
   </aside>
@@ -550,14 +625,24 @@
         <span class="rosie-header-icon">🌸</span>
         <div>
           <div class="rosie-header-name" id="rosie-title">Rosie</div>
-          <div class="rosie-header-sub">your RP helper · powered by Claude</div>
+          <div class="rosie-header-sub" id="rosie-subtitle">your RP helper</div>
         </div>
       </div>
-      <button class="icon-btn" id="btn-close-rosie" aria-label="Close Rosie">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-          <path d="M18 6 6 18M6 6l12 12"/>
-        </svg>
-      </button>
+      <div class="rosie-header-actions">
+        <button class="icon-btn" id="btn-new-rosie" type="button" aria-label="New Rosie chat" title="New chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="3 6 5 6 21 6"/>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+            <path d="M10 11v6M14 11v6"/>
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="btn-close-rosie" type="button" aria-label="Close Rosie">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
     </div>
     <div id="rosie-messages">
       <div class="rosie-msg rosie">
@@ -663,7 +748,7 @@
     </div>
   </div>
 
-  <script src="script.js?v=104"></script>
+  <script src="script.js?v=107"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});

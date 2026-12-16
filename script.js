@@ -39,7 +39,7 @@ if (MAINTENANCE) {
 // INDEXEDDB
 // ─────────────────────────────────────────────
 const DB_NAME    = 'roleplay-app';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 let db = null;
 
 function openDB() {
@@ -56,6 +56,11 @@ function openDB() {
       }
       if (!d.objectStoreNames.contains('settings')) {
         d.createObjectStore('settings', { keyPath: 'id' });
+      }
+      // Rosie's own transcript. Kept out of characters/chats so a refresh
+      // can restore it without touching those stores.
+      if (!d.objectStoreNames.contains('rosie')) {
+        d.createObjectStore('rosie', { keyPath: 'id' });
       }
     };
 
@@ -526,39 +531,164 @@ function closeSettings() {
 
 // Provider configs
 const PROVIDERS = {
-  groq:       { label: 'Groq API Key (free, no card)', placeholder: 'gsk_…', endpoint: 'https://api.groq.com/openai/v1/chat/completions' },
-  google:     { label: 'Google AI Studio Key', placeholder: 'AIza… (free, no card)', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' },
+  groq:       { label: 'Groq API Key', placeholder: 'gsk_…', endpoint: 'https://api.groq.com/openai/v1/chat/completions' },
+  google:     { label: 'Google AI Studio Key', placeholder: 'AIza… (free tier on Hydrogen and Flash-Lite)', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' },
   deepseek:   { label: 'DeepSeek API Key', placeholder: 'sk-…',     endpoint: 'https://api.deepseek.com/v1/chat/completions' },
   openrouter: { label: 'OpenRouter API Key', placeholder: 'sk-or-…', endpoint: 'https://openrouter.ai/api/v1/chat/completions' },
 };
 
+// Ids checked against each provider's docs / model list on 16 Dec 2026.
+// DeepSeek's API only accepts deepseek-flash (served by V4.1-Flash-1214)
+// and deepseek-v4-pro. deepseek-chat and deepseek-reasoner were retired.
 const PROVIDER_MODELS = {
-  groq:       ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
-  google:     ['gemini-2.0-flash-lite', 'gemini-2.0-flash', 'gemini-2.5-flash'],
-  deepseek:   ['deepseek-flash', 'deepseek-chat', 'deepseek-reasoner'],
-  openrouter: ['google/gemini-2.0-flash-exp:free', 'google/gemini-2.0-flash-001', 'anthropic/claude-3.5-haiku', 'openai/gpt-4o-mini', 'deepseek/deepseek-chat-v3-0324', 'deepseek/deepseek-r1'],
+  groq:       ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
+  google:     ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-4-neon', 'gemini-4-carbon'],
+  deepseek:   ['deepseek-flash', 'deepseek-v4-pro'],
+  openrouter: [
+    'deepseek/deepseek-v4.1-flash-1017',
+    'z-ai/glm-5.3',
+    'anthropic/claude-opus-5.5',
+    'moonshotai/kimi-k3.1-pro',
+  ],
+};
+
+// Previously offered ids that the provider no longer serves. A saved pick
+// from this list falls back to the provider default, with a notice. Anything
+// else missing from the dropdown is a custom id and is left alone.
+const RETIRED_MODELS = {
+  deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  google: ['gemini-2.0-flash', 'gemini-2.0-flash-lite'],
+  groq: [],
+  openrouter: [
+    'google/gemini-2.0-flash-exp:free',
+    'google/gemini-2.0-flash-001',
+    'anthropic/claude-3.5-haiku',
+    'openai/gpt-4o-mini',
+    'deepseek/deepseek-chat-v3-0324',
+    'deepseek/deepseek-r1',
+    'deepseek/deepseek-chat',
+  ],
+};
+
+const ROSIE_MODEL = 'anthropic/claude-opus-5.5';
+const ROSIE_FALLBACK_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+
+// OpenRouter `reasoning` support, from GET /api/v1/models on 16 Dec 2026.
+// DeepSeek's own API uses `thinking` instead; both current DeepSeek models support it.
+const OPENROUTER_REASONING = {
+  'deepseek/deepseek-v4.1-flash-1017': { canDisable: true, onEffort: 'low' },
+  'moonshotai/kimi-k3.1-pro':          { canDisable: true, onEffort: 'low' },
+  'anthropic/claude-opus-5.5':         { mandatory: true, onEffort: 'low' },
+  'z-ai/glm-5.3':                      { mandatory: true, onEffort: 'low' },
 };
 
 function getDefaultModel(provider = settings.provider || 'deepseek') {
   return PROVIDER_MODELS[provider]?.[0] || PROVIDER_MODELS.deepseek[0];
 }
 
+function reasoningInfo(provider, model) {
+  if (provider === 'deepseek') return { kind: 'deepseek', canDisable: true };
+  if (provider === 'openrouter') return OPENROUTER_REASONING[model] || null;
+  return null;
+}
+
+// Hide chain-of-thought. OpenRouter puts it in delta.reasoning / reasoning_details;
+// some providers also wrap it in <think> tags inside the visible text.
+function createVisibleStream() {
+  let hold = '';
+  let hiding = false;
+  const openTags = ['<think>', '<thinking>', '<reasoning>'];
+  const closeTags = ['</think>', '</thinking>', '</reasoning>'];
+  const tail = Math.max(...openTags.map(tag => tag.length), ...closeTags.map(tag => tag.length));
+
+  function consume(input, flush) {
+    hold += input;
+    let out = '';
+    for (;;) {
+      const lower = hold.toLowerCase();
+      if (hiding) {
+        let end = -1;
+        let len = 0;
+        for (const tag of closeTags) {
+          const at = lower.indexOf(tag);
+          if (at !== -1 && (end === -1 || at < end)) { end = at; len = tag.length; }
+        }
+        if (end === -1) {
+          if (!flush && hold.length > tail) hold = hold.slice(-tail);
+          else if (flush) hold = '';
+          return out;
+        }
+        hold = hold.slice(end + len);
+        hiding = false;
+        continue;
+      }
+      let start = -1;
+      let len = 0;
+      for (const tag of openTags) {
+        const at = lower.indexOf(tag);
+        if (at !== -1 && (start === -1 || at < start)) { start = at; len = tag.length; }
+      }
+      if (start === -1) {
+        if (!flush) {
+          const lt = hold.lastIndexOf('<');
+          if (lt !== -1 && hold.length - lt < tail) {
+            out += hold.slice(0, lt);
+            hold = hold.slice(lt);
+            return out;
+          }
+        }
+        out += hold;
+        hold = '';
+        return out;
+      }
+      out += hold.slice(0, start);
+      hold = hold.slice(start + len);
+      hiding = true;
+    }
+  }
+
+  return {
+    push: chunk => consume(String(chunk ?? ''), false),
+    flush: () => consume('', true),
+  };
+}
+
+function applyReasoning(body, provider, model, enabled) {
+  const info = reasoningInfo(provider, model);
+  if (!info) return;
+  if (provider === 'deepseek') {
+    const on = !!enabled;
+    body.thinking = { type: on ? 'enabled' : 'disabled' };
+    if (on) body.reasoning_effort = 'high';
+    return;
+  }
+  if (info.mandatory) {
+    body.reasoning = { effort: info.onEffort || 'low', exclude: true };
+    return;
+  }
+  body.reasoning = enabled
+    ? { enabled: true, effort: info.onEffort || 'low', exclude: true }
+    : { enabled: false, effort: 'none', exclude: true };
+}
+
+function isRetiredModel(provider, model) {
+  return !!model && (RETIRED_MODELS[provider] || []).includes(model);
+}
+
 // Friendly labels for the model dropdown
 const MODEL_LABELS = {
-  'llama-3.3-70b-versatile':         'Llama 3.3 70B — FREE (smart, best for RP) ⭐',
-  'llama-3.1-8b-instant':            'Llama 3.1 8B — FREE (fastest, lighter)',
-  'gemini-2.0-flash-lite':           'Gemini 2.0 Flash-Lite — FREE (highest limit) ⭐',
-  'gemini-2.0-flash':                'Gemini 2.0 Flash — FREE (best for RP)',
-  'gemini-2.5-flash':                'Gemini 2.5 Flash — FREE (newest, lower limit)',
-  'deepseek-flash':                  'DeepSeek Flash — latest',
-  'deepseek-chat':                   'deepseek-chat (V3, cheap)',
-  'deepseek-reasoner':               'deepseek-reasoner (R1)',
-  'google/gemini-2.0-flash-exp:free':'Gemini 2.0 Flash — FREE (best for RP) ⭐',
-  'google/gemini-2.0-flash-001':     'Gemini 2.0 Flash (paid, needs credits)',
-  'anthropic/claude-3.5-haiku':      'Claude 3.5 Haiku (smarter, pricier)',
-  'openai/gpt-4o-mini':              'GPT-4o mini',
-  'deepseek/deepseek-chat-v3-0324':  'DeepSeek V3',
-  'deepseek/deepseek-r1':            'DeepSeek R1',
+  'openai/gpt-oss-120b':                 'GPT-OSS 120B — reasoning, ~500 tps',
+  'openai/gpt-oss-20b':                  'GPT-OSS 20B — fastest, ~1000 tps',
+  'gemini-4-hydrogen':                   'Gemini 4 Hydrogen — free tier',
+  'gemini-3.5-flash-lite':               'Gemini 3.5 Flash-Lite — free, cheapest',
+  'gemini-4-neon':                       'Gemini 4 Neon — faster, paid',
+  'gemini-4-carbon':                     'Gemini 4 Carbon — strongest, paid',
+  'deepseek-flash':                      'DeepSeek V4.1 Flash — latest (recommended)',
+  'deepseek-v4-pro':                     'DeepSeek V4 Pro — smarter, pricier',
+  'deepseek/deepseek-v4.1-flash-1017':   'DeepSeek V4.1 Flash (Oct 17) — cheap OpenRouter fallback',
+  'z-ai/glm-5.3':                        'GLM 5.3 — cheap alternative',
+  'anthropic/claude-opus-5.5':           'Claude Opus 5.5 — Rosie default',
+  'moonshotai/kimi-k3.1-pro':            'Kimi K3.1 Pro — premium, expensive',
 };
 
 function getEndpoint(provider = settings.provider || 'deepseek') {
@@ -594,6 +724,7 @@ function updateProviderUI(provider) {
 
   document.getElementById('api-key-label').textContent = cfg.label;
   document.getElementById('api-key').placeholder       = cfg.placeholder;
+  syncThinkingControl();
 
   // Vision key only needed on DeepSeek (no vision); Google/OpenRouter chat
   // keys already power the avatar filter, so hide it for them.
@@ -601,10 +732,196 @@ function updateProviderUI(provider) {
   if (visionGroup) visionGroup.style.display = (provider === 'deepseek') ? '' : 'none';
 }
 
+function selectedChatModel() {
+  const modelSelect = document.getElementById('model-select');
+  if (!modelSelect) return settings.model || getDefaultModel();
+  if (modelSelect.value === 'custom') {
+    return document.getElementById('custom-model').value.trim() || settings.model || getDefaultModel();
+  }
+  return modelSelect.value || getDefaultModel();
+}
+
+function syncThinkingControl() {
+  const group = document.getElementById('thinking-group');
+  const input = document.getElementById('thinking-enabled');
+  const hint = document.getElementById('thinking-hint');
+  const provider = document.getElementById('provider-select')?.value || settings.provider || 'deepseek';
+  const info = reasoningInfo(provider, selectedChatModel());
+  if (group && input) {
+    if (!info) {
+      group.style.display = 'none';
+    } else {
+      group.style.display = '';
+      if (info.mandatory) {
+        input.checked = true;
+        input.disabled = true;
+        if (hint) hint.textContent = 'This model always reasons before it replies. The reasoning stays hidden.';
+      } else {
+        input.disabled = false;
+        input.checked = settings.thinkingEnabled ?? false;
+        if (hint) hint.textContent = 'Reason before replying. The reasoning stays out of the chat.';
+      }
+    }
+  }
+  syncChatThinking();
+}
+
+function syncChatThinking() {
+  const btn = document.getElementById('btn-chat-thinking');
+  if (!btn) return;
+  const provider = settings.provider || 'deepseek';
+  const model = settings.model || getDefaultModel(provider);
+  const info = reasoningInfo(provider, model);
+  const label = btn.querySelector('.thinking-pill-label');
+  if (!info) {
+    btn.hidden = true;
+    btn.disabled = false;
+    btn.setAttribute('aria-pressed', 'false');
+    btn.setAttribute('aria-label', 'Thinking is not available for this model.');
+    return;
+  }
+  const on = !!(info.mandatory || settings.thinkingEnabled);
+  btn.hidden = false;
+  btn.disabled = !!info.mandatory;
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (label) label.textContent = on ? 'On' : 'Off';
+  btn.setAttribute('aria-label', info.mandatory
+    ? 'Thinking is always on for this model. The reasoning stays hidden.'
+    : on
+      ? 'Thinking on. The next reply reasons first. Activate to turn thinking off.'
+      : 'Thinking off. Activate to reason before the next reply.');
+}
+
+async function setThinkingEnabled(enabled) {
+  const provider = settings.provider || 'deepseek';
+  const info = reasoningInfo(provider, settings.model || getDefaultModel(provider));
+  if (!info || info.mandatory) return;
+  const previous = settings.thinkingEnabled ?? false;
+  settings.thinkingEnabled = !!enabled;
+  settings.id = settings.id || 'app';
+  const box = document.getElementById('thinking-enabled');
+  if (box && !box.disabled) box.checked = settings.thinkingEnabled;
+  syncChatThinking();
+  try {
+    await dbPut('settings', settings);
+  } catch {
+    settings.thinkingEnabled = previous;
+    if (box && !box.disabled) box.checked = previous;
+    syncChatThinking();
+    toast('Could not save the thinking setting.', 'error');
+  }
+}
+
+function savedOpenRouterKey(source = settings) {
+  if ((source.provider || '') === 'openrouter' && (source.apiKey || '').trim()) return source.apiKey.trim();
+  if ((source.apiKeys?.openrouter || '').trim()) return source.apiKeys.openrouter.trim();
+  return '';
+}
+
+// Rosie uses her own provider, model, and key when those are set.
+// Recommended (all blank) is Claude Opus 5.5 on OpenRouter if an OpenRouter
+// key is already saved, and the roleplay provider/model/key otherwise.
+function getRosieConfig(source = settings) {
+  const chatProvider = source.provider || 'deepseek';
+  const chatModel = source.model || getDefaultModel(chatProvider);
+  const chatKey = (source.apiKey || '').trim();
+  const rosieProvider = source.rosieProvider || '';
+  const rosieModel = source.rosieModel || '';
+  const rosieKey = (source.rosieApiKey || '').trim();
+
+  if (!rosieProvider && !rosieModel) {
+    const orKey = rosieKey || savedOpenRouterKey(source);
+    if (orKey) {
+      return { provider: 'openrouter', model: ROSIE_MODEL, apiKey: orKey, endpoint: getEndpoint('openrouter') };
+    }
+    return { provider: chatProvider, model: chatModel, apiKey: chatKey, endpoint: getEndpoint(chatProvider) };
+  }
+
+  const provider = rosieProvider || (rosieModel.includes('/') ? 'openrouter' : chatProvider);
+  const model = rosieModel || (
+    provider === 'openrouter'
+      ? ROSIE_MODEL
+      : (provider === chatProvider ? chatModel : getDefaultModel(provider))
+  );
+  let apiKey = rosieKey;
+  if (!apiKey) {
+    if (provider === 'openrouter') apiKey = savedOpenRouterKey(source);
+    else if (provider === chatProvider) apiKey = chatKey;
+    else apiKey = (source.apiKeys?.[provider] || '').trim() || chatKey;
+  }
+  return { provider, model, apiKey, endpoint: getEndpoint(provider) };
+}
+
+function rosieFallbackConfigs(primary, source = settings) {
+  const fallbacks = [];
+  if (primary.provider === 'openrouter' && primary.model !== ROSIE_FALLBACK_MODEL && primary.apiKey) {
+    fallbacks.push({
+      provider: 'openrouter',
+      model: ROSIE_FALLBACK_MODEL,
+      apiKey: primary.apiKey,
+      endpoint: getEndpoint('openrouter'),
+    });
+  }
+  const chatProvider = source.provider || 'deepseek';
+  const chatModel = source.model || getDefaultModel(chatProvider);
+  const chatKey = (source.apiKey || '').trim();
+  if (chatKey && (chatProvider !== primary.provider || chatModel !== primary.model)) {
+    fallbacks.push({
+      provider: chatProvider,
+      model: chatModel,
+      apiKey: chatKey,
+      endpoint: getEndpoint(chatProvider),
+    });
+  }
+  return fallbacks;
+}
+
+function updateRosieModelOptions() {
+  const select = document.getElementById('rosie-model-select');
+  if (!select) return;
+  const current = select.value;
+  const provider = document.getElementById('rosie-provider-select').value;
+  const models = provider ? (PROVIDER_MODELS[provider] || []) : [];
+  const recommended = provider === 'openrouter' ? 'Recommended — Claude Opus 5.5' : 'Recommended';
+  select.innerHTML = `<option value="">${escapeHtml(recommended)}</option>`
+    + models.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(MODEL_LABELS[m] || m)}</option>`).join('')
+    + (provider ? '<option value="custom">Custom…</option>' : '');
+  if ([...select.options].some(option => option.value === current)) select.value = current;
+  else select.value = '';
+}
+
+function populateRosieForm() {
+  const provider = settings.rosieProvider || '';
+  document.getElementById('rosie-provider-select').value = provider;
+  document.getElementById('rosie-api-key').value = settings.rosieApiKey || '';
+  updateRosieModelOptions();
+  const modelSelect = document.getElementById('rosie-model-select');
+  const customGroup = document.getElementById('rosie-custom-model-group');
+  const customInput = document.getElementById('rosie-custom-model');
+  const stored = settings.rosieModel || '';
+  const known = [...modelSelect.options].map(option => option.value).filter(value => value && value !== 'custom');
+  if (!stored) {
+    modelSelect.value = '';
+    customGroup.style.display = 'none';
+    customInput.value = '';
+  } else if (known.includes(stored)) {
+    modelSelect.value = stored;
+    customGroup.style.display = 'none';
+    customInput.value = '';
+  } else {
+    if (![...modelSelect.options].some(option => option.value === 'custom')) {
+      modelSelect.insertAdjacentHTML('beforeend', '<option value="custom">Custom…</option>');
+    }
+    modelSelect.value = 'custom';
+    customInput.value = stored;
+    customGroup.style.display = '';
+  }
+}
+
 function populateSettingsForm() {
   const provider = settings.provider || 'deepseek';
   formProvider = provider;
-  formApiKeys = { ...settings.apiKeys };
+  formApiKeys = { ...(settings.apiKeys || {}) };
   formAvatar = settings.persona?.avatar || null;
   document.getElementById('provider-select').value     = provider;
   document.getElementById('api-key').value             = settings.apiKey      || '';
@@ -618,6 +935,8 @@ function populateSettingsForm() {
   if (syncKey) syncKey.value = settings.hiddenSyncKey || '';
 
   updateProviderUI(provider);
+
+  document.getElementById('thinking-enabled').checked = settings.thinkingEnabled ?? false;
 
   const modelSelect = document.getElementById('model-select');
   const customGroup = document.getElementById('custom-model-group');
@@ -633,6 +952,7 @@ function populateSettingsForm() {
     customInput.value = storedModel;
     customGroup.style.display = '';
   }
+  syncThinkingControl();
 
   const prev = document.getElementById('user-avatar-preview');
   renderAvatarPreview(prev, settings.persona?.avatar, settings.persona?.name);
@@ -642,6 +962,7 @@ function populateSettingsForm() {
   document.getElementById('chat-bg-blur-display').textContent = `${chatBgBlur}px`;
   updateChatBgThumb();
   applyChatBg();
+  populateRosieForm();
 }
 
 async function saveSettings({ silent = false, close = false } = {}) {
@@ -653,6 +974,15 @@ async function saveSettings({ silent = false, close = false } = {}) {
     : modelSelect.value;
 
   if (!model) { if (!silent) toast('Please enter a model ID.', 'error'); return; }
+
+  const rosieModelSelect = document.getElementById('rosie-model-select');
+  const rosieModel = rosieModelSelect.value === 'custom'
+    ? document.getElementById('rosie-custom-model').value.trim()
+    : rosieModelSelect.value;
+  if (rosieModelSelect.value === 'custom' && !rosieModel) {
+    if (!silent) toast('Enter a model ID for Rosie, or pick Recommended.', 'error');
+    return;
+  }
 
   const curProvider = document.getElementById('provider-select').value;
   const curKey      = document.getElementById('api-key').value.trim();
@@ -676,8 +1006,12 @@ async function saveSettings({ silent = false, close = false } = {}) {
     visionKey:   document.getElementById('vision-key').value.trim(),
     hiddenSyncKey,
     model,
+    thinkingEnabled: document.getElementById('thinking-enabled').checked,
     temperature: parseFloat(document.getElementById('temperature').value),
     oocEnabled:  document.getElementById('ooc-enabled').checked,
+    rosieProvider: document.getElementById('rosie-provider-select').value,
+    rosieModel,
+    rosieApiKey: document.getElementById('rosie-api-key').value.trim(),
     persona: {
       name:        document.getElementById('persona-name').value.trim(),
       description: document.getElementById('persona-desc').value.trim(),
@@ -695,6 +1029,8 @@ async function saveSettings({ silent = false, close = false } = {}) {
   const snapshot = settings;
   try {
     await dbPut('settings', snapshot);
+    updateRosieSubtitle();
+    syncChatThinking();
     if (close && settings === snapshot && autoSaveTimer === null) closeSettings();
     if (!silent) toast('Settings saved.', 'success');
   } catch (err) {
@@ -1445,6 +1781,7 @@ async function openChat(charId, usePersona = true, { fromHistory = false } = {})
   resizeTextarea(input);
   renderMessages();
   updateChatControls();
+  syncChatThinking();
   scrollToBottom();
   document.getElementById('btn-back').focus({ preventScroll: true });
   setupMusicPlayer(char.spotifyUrl);
@@ -1795,7 +2132,18 @@ function parseChatStreamLine(line, apiKey) {
     throw new Error(message || 'The AI provider returned an error in its response stream.');
   }
   const choice = event.choices?.[0];
-  return { content: choice?.delta?.content, finished: !!choice?.finish_reason };
+  // Reasoning is a separate field (delta.reasoning, reasoning_content,
+  // reasoning_details). Only the reply text is shown.
+  const delta = choice?.delta;
+  let content = '';
+  if (typeof delta?.content === 'string') content = delta.content;
+  else if (Array.isArray(delta?.content)) {
+    content = delta.content
+      .filter(part => !['reasoning', 'thinking', 'reasoning_text'].includes(part?.type))
+      .map(part => (typeof part === 'string' ? part : (part?.text || part?.content || '')))
+      .join('');
+  }
+  return { content, finished: !!choice?.finish_reason };
 }
 
 const FIRST_CHAT_CONTENT_TIMEOUT_MS = 60000;
@@ -1825,6 +2173,15 @@ function createChatStreamDeadline(controller) {
     receivedFirstContent() {
       clearTimeout(firstContentTimer);
       firstContentTimer = null;
+    },
+    // Reasoning tokens can arrive for a while before the reply. Each one
+    // keeps the wait alive; silence still times out.
+    noteActivity() {
+      if (!firstContentTimer) return;
+      clearTimeout(firstContentTimer);
+      firstContentTimer = setTimeout(() => {
+        abortWithError('No reply text arrived from the AI provider within 60 seconds. The stream may be stuck; check the provider status or try again.');
+      }, FIRST_CHAT_CONTENT_TIMEOUT_MS);
     },
     startIdleTimeout() {
       this.clearIdleTimeout();
@@ -1897,6 +2254,7 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
   try {
     const messages = buildAPIMessages({ messages: historyMessages }, character, usePersona);
     const body = { model, temperature: temp, stream: true, messages };
+    applyReasoning(body, provider, model, settings.thinkingEnabled ?? false);
     if (maxTokens) body.max_tokens = maxTokens;
     const controller = new AbortController();
     let reader = null;
@@ -1904,6 +2262,7 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
     let streamDone = false;
     const deadline = createChatStreamDeadline(controller);
     let accumulated = '';
+    const visible = createVisibleStream();
     try {
       const response = await Promise.race([fetch(getEndpoint(provider), {
         method: 'POST',
@@ -1934,9 +2293,12 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
       const handleLine = (line) => {
         const event = parseChatStreamLine(line, apiKey);
         if (!event) return;
+        deadline.noteActivity();
         if (event.done || event.finished) streamDone = true;
         if (typeof event.content === 'string' && event.content) {
-          accumulated += event.content;
+          const text = visible.push(event.content);
+          if (!text) return;
+          accumulated += text;
           if (!receivedContent) {
             receivedContent = true;
             deadline.receivedFirstContent();
@@ -1961,6 +2323,11 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
       }
       buffer += decoder.decode();
       if (buffer && !streamDone) handleLine(buffer); // flush any trailing complete line
+      const tail = visible.flush();
+      if (tail) {
+        accumulated += tail;
+        queuePreview(accumulated);
+      }
       if (!accumulated.trim()) throw new Error('The AI provider ended the response without any reply text.');
       if (!streamDone) throw new Error('The AI connection closed before the reply finished. Please retry.');
     } finally {
@@ -2449,7 +2816,10 @@ async function init() {
   db       = await openDB();
   void requestPersistentStorage();
   settings = (await dbGet('settings', 'app')) || { id: 'app' };
+  const modelNotice = await replaceRetiredModels();
   if (settings.apiKey) warmupAPIConnection();
+  if (modelNotice) toast(modelNotice, '', 7000);
+  await loadRosieHistory();
 
   await loadCharacters();
   await checkRecovery();
@@ -2483,12 +2853,29 @@ async function init() {
   document.getElementById('btn-close-settings').addEventListener('click', closeSettings);
   document.getElementById('settings-overlay').addEventListener('click', closeSettings);
   document.getElementById('btn-save-settings').addEventListener('click', () => saveSettings({ close: true }));
+  document.querySelectorAll('.settings-jump a').forEach(link => {
+    link.addEventListener('click', (event) => {
+      const section = document.getElementById(link.getAttribute('href').slice(1));
+      if (!section) return;
+      event.preventDefault();
+      if (section.tagName === 'DETAILS') section.open = true;
+      section.scrollIntoView({ block: 'start' });
+    });
+  });
 
   // Auto-save whenever any settings field changes
-  ['api-key', 'vision-key', 'persona-name', 'persona-desc', 'custom-model', 'hidden-sync-key'].forEach(id => {
+  ['api-key', 'vision-key', 'persona-name', 'persona-desc', 'custom-model', 'hidden-sync-key', 'rosie-api-key', 'rosie-custom-model'].forEach(id => {
     document.getElementById(id).addEventListener('input', scheduleAutoSave);
   });
   document.getElementById('model-select').addEventListener('change', scheduleAutoSave);
+  document.getElementById('thinking-enabled').addEventListener('change', () => {
+    const input = document.getElementById('thinking-enabled');
+    if (!input.disabled) settings.thinkingEnabled = input.checked;
+    syncChatThinking();
+    scheduleAutoSave();
+  });
+  document.getElementById('rosie-provider-select').addEventListener('change', scheduleAutoSave);
+  document.getElementById('rosie-model-select').addEventListener('change', scheduleAutoSave);
   document.getElementById('temperature').addEventListener('change', scheduleAutoSave);
   document.getElementById('ooc-enabled').addEventListener('change', scheduleAutoSave);
 
@@ -2511,6 +2898,16 @@ async function init() {
 
   document.getElementById('model-select').addEventListener('change', (e) => {
     document.getElementById('custom-model-group').style.display =
+      e.target.value === 'custom' ? '' : 'none';
+    syncThinkingControl();
+  });
+
+  document.getElementById('rosie-provider-select').addEventListener('change', () => {
+    updateRosieModelOptions();
+    document.getElementById('rosie-custom-model-group').style.display = 'none';
+  });
+  document.getElementById('rosie-model-select').addEventListener('change', (e) => {
+    document.getElementById('rosie-custom-model-group').style.display =
       e.target.value === 'custom' ? '' : 'none';
   });
 
@@ -2662,6 +3059,7 @@ async function init() {
   // Rosie
   document.getElementById('rosie-toggle').addEventListener('click', toggleRosie);
   document.getElementById('btn-close-rosie').addEventListener('click', closeRosie);
+  document.getElementById('btn-new-rosie').addEventListener('click', startNewRosieChat);
   document.getElementById('rosie-send-btn').addEventListener('click', sendRosieMessage);
   document.getElementById('rosie-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendRosieMessage(); }
@@ -2837,6 +3235,12 @@ async function init() {
 
   // Send
   document.getElementById('send-btn').addEventListener('click', sendMessage);
+  document.getElementById('btn-chat-thinking').addEventListener('click', () => {
+    const provider = settings.provider || 'deepseek';
+    const info = reasoningInfo(provider, settings.model || getDefaultModel(provider));
+    if (!info || info.mandatory) return;
+    void setThinkingEnabled(!(settings.thinkingEnabled ?? false));
+  });
   document.getElementById('message-input').addEventListener('input', (e) => {
     resizeTextarea(e.target);
     if (currentChat) setChatDraft(currentChat.id, e.target.value);
@@ -2962,12 +3366,19 @@ Return ONLY the JSON object, no markdown, no explanation.`;
         'HTTP-Referer':  window.location.href,
         'X-Title':       'Roleplay Chat',
       },
-      body: JSON.stringify({
-        model:       settings.model || getDefaultModel(settings.provider || 'deepseek'),
-        temperature: 0.7,
-        stream:      false,
-        messages:    [{ role: 'user', content: prompt }],
-      }),
+      body: JSON.stringify((() => {
+        const provider = settings.provider || 'deepseek';
+        const model = settings.model || getDefaultModel(provider);
+        const body = {
+          model,
+          temperature: 0.7,
+          stream:      false,
+          messages:    [{ role: 'user', content: prompt }],
+        };
+        // Character JSON should be the reply itself, not a thinking trace.
+        applyReasoning(body, provider, model, false);
+        return body;
+      })()),
     });
 
     if (!response.ok) {
@@ -2976,7 +3387,9 @@ Return ONLY the JSON object, no markdown, no explanation.`;
     }
 
     const data    = await response.json();
-    const content = data.choices?.[0]?.message?.content || '';
+    const rawContent = data.choices?.[0]?.message?.content || '';
+    const visible = createVisibleStream();
+    const content = (visible.push(rawContent) + visible.flush()).trim();
 
     // Strip markdown code fences if model wrapped it
     const jsonStr = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
@@ -3038,8 +3451,8 @@ async function applyImportReview() {
 // ─────────────────────────────────────────────
 // ROSIE — RP HELPER
 // ─────────────────────────────────────────────
-// Uses whatever model the user has selected — avoids billing issues with locked providers
-const getRosieModel = () => settings.model || getDefaultModel(settings.provider || 'deepseek');
+const ROSIE_CHAT_ID = 'current';
+const ROSIE_GREETING = 'hey aly 🌸 what do you need, a character? a system prompt? just venting about your RP? all valid, go ahead';
 
 const ROSIE_SYSTEM = `you're rosie. you live in aly's roleplay app and you're basically her hype girl for all things RP.
 
@@ -3055,13 +3468,102 @@ if aly asks for a system prompt write it in second person ("you are...") and mak
 
 keep it short unless she's asking for something that needs to be long. match her energy.`;
 
-let rosieHistory = []; // { role, content }
+let rosieHistory = []; // { role, content } — never includes API keys
 let rosieStreaming = false;
+
+function secretValues() {
+  const values = [settings.apiKey, settings.rosieApiKey, settings.visionKey, settings.hiddenSyncKey];
+  if (settings.apiKeys && typeof settings.apiKeys === 'object') values.push(...Object.values(settings.apiKeys));
+  for (const id of ['api-key', 'rosie-api-key', 'vision-key']) {
+    const field = document.getElementById(id);
+    if (field) values.push(field.value);
+  }
+  return values.map(value => String(value || '').trim()).filter(value => value.length >= 8);
+}
+
+function redactSecrets(text) {
+  let out = String(text ?? '');
+  for (const secret of secretValues()) out = out.split(secret).join('[redacted]');
+  return out;
+}
+
+function rosieMessagesForStorage() {
+  return rosieHistory
+    .filter(message => (message?.role === 'user' || message?.role === 'assistant') && typeof message.content === 'string')
+    .map(message => ({ role: message.role, content: redactSecrets(message.content) }));
+}
+
+async function persistRosieHistory() {
+  rosieHistory = rosieMessagesForStorage();
+  await dbPut('rosie', { id: ROSIE_CHAT_ID, messages: rosieHistory });
+}
+
+async function loadRosieHistory() {
+  let saved = null;
+  try { saved = await dbGet('rosie', ROSIE_CHAT_ID); } catch { saved = null; }
+  const messages = Array.isArray(saved?.messages) ? saved.messages : [];
+  rosieHistory = messages
+    .filter(message => (message?.role === 'user' || message?.role === 'assistant') && typeof message.content === 'string')
+    .map(message => ({ role: message.role, content: redactSecrets(message.content) }));
+  renderRosieThread();
+  updateRosieSubtitle();
+}
+
+function renderRosieThread() {
+  const container = document.getElementById('rosie-messages');
+  if (!container) return;
+  container.replaceChildren();
+  appendRosieMsg('rosie', ROSIE_GREETING);
+  for (const message of rosieHistory) {
+    appendRosieMsg(message.role === 'user' ? 'user' : 'rosie', message.content);
+  }
+}
+
+function updateRosieSubtitle() {
+  const el = document.getElementById('rosie-subtitle');
+  if (!el) return;
+  const cfg = getRosieConfig();
+  const label = (MODEL_LABELS[cfg.model] || cfg.model || '').split('—')[0].trim();
+  el.textContent = label ? `your RP helper · ${label}` : 'your RP helper';
+}
+
+async function replaceRetiredModels() {
+  const notes = [];
+  const provider = settings.provider || 'deepseek';
+  if (isRetiredModel(provider, settings.model)) {
+    const previous = settings.model;
+    settings.model = getDefaultModel(provider);
+    notes.push(`${previous} isn’t available anymore, so roleplay now uses ${settings.model}`);
+  }
+  const rosieProvider = settings.rosieProvider || (String(settings.rosieModel || '').includes('/') ? 'openrouter' : provider);
+  if (isRetiredModel(rosieProvider, settings.rosieModel)) {
+    const previous = settings.rosieModel;
+    settings.rosieModel = '';
+    notes.push(`${previous} isn’t available anymore, so Rosie is back on her recommended model`);
+  }
+  if (!notes.length) return '';
+  settings.id = settings.id || 'app';
+  try { await dbPut('settings', settings); } catch { /* the notice still explains the change */ }
+  return notes.join('. ') + '.';
+}
+
+function modelUnavailable(status, message) {
+  const text = String(message || '').toLowerCase();
+  if (status === 404 || status === 402) return true;
+  return [
+    'no endpoints', 'model not found', 'does not exist', 'model_not_found',
+    'unknown model', 'invalid model', 'no such model', 'not a valid model',
+    'model not exist', 'insufficient', 'payment', 'credits',
+  ].some(part => text.includes(part));
+}
 
 function toggleRosie() {
   const panel = document.getElementById('rosie-panel');
   const opening = !panel.classList.contains('open');
-  if (opening) rememberTrigger('rosie-panel');
+  if (opening) {
+    rememberTrigger('rosie-panel');
+    updateRosieSubtitle();
+  }
   panel.classList.toggle('open');
   if (opening && !mobileQuery.matches) {
     document.getElementById('rosie-input').focus();
@@ -3090,22 +3592,124 @@ function appendRosieMsg(role, content) {
   return bubble;
 }
 
+async function startNewRosieChat() {
+  if (rosieStreaming || !rosieHistory.length) return;
+  const ok = await confirm('Start a new Rosie chat? This clears the saved conversation.');
+  if (!ok || rosieStreaming) return;
+  rosieHistory = [];
+  try {
+    await persistRosieHistory();
+  } catch {
+    toast('Could not clear the saved Rosie chat.', 'error');
+    return;
+  }
+  renderRosieThread();
+}
+
+function rosieRequestBody(config) {
+  const body = {
+    model: config.model,
+    temperature: 0.85,
+    stream: true,
+    messages: [
+      { role: 'system', content: ROSIE_SYSTEM },
+      ...rosieHistory,
+    ],
+  };
+  // Opus always reasons. Ask for the low effort and leave the trace out of the reply.
+  if (config.provider === 'openrouter' && config.model === ROSIE_MODEL) {
+    body.reasoning = { effort: 'low', exclude: true };
+  } else if (config.provider === 'deepseek') {
+    body.thinking = { type: 'disabled' };
+  } else {
+    applyReasoning(body, config.provider, config.model, false);
+  }
+  return body;
+}
+
+async function streamRosieReply(config, bubble, cursor) {
+  const response = await fetch(config.endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type':  'application/json',
+      'Authorization': `Bearer ${config.apiKey}`,
+      'HTTP-Referer':  window.location.href,
+      'X-Title':       'Roleplay Chat',
+    },
+    body: JSON.stringify(rosieRequestBody(config)),
+  });
+
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => ({}));
+    const msg = safeProviderErrorMessage(errBody?.error?.message || errBody?.message, config.apiKey) || `HTTP ${response.status}`;
+    const error = new Error(response.status === 401
+      ? 'API key rejected — open Settings and check your key is saved correctly.'
+      : msg);
+    error.status = response.status;
+    throw error;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const visible = createVisibleStream();
+  let accumulated = '';
+  let buffer = '';
+  let streamDone = false;
+
+  const paint = () => {
+    bubble.textContent = accumulated;
+    bubble.appendChild(cursor);
+    const container = document.getElementById('rosie-messages');
+    container.scrollTop = container.scrollHeight;
+  };
+
+  const handleLine = (line) => {
+    const event = parseChatStreamLine(line, config.apiKey);
+    if (!event) return;
+    if (event.done || event.finished) streamDone = true;
+    if (typeof event.content !== 'string' || !event.content) return;
+    const text = visible.push(event.content);
+    if (!text) return;
+    accumulated += text;
+    paint();
+  };
+
+  try {
+    while (!streamDone) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) { handleLine(line); if (streamDone) break; }
+    }
+    if (buffer) handleLine(buffer);
+    const tail = visible.flush();
+    if (tail) accumulated += tail;
+  } finally {
+    void reader.cancel().catch(() => {});
+    try { reader.releaseLock(); } catch { /* already released */ }
+  }
+
+  return redactSecrets(accumulated);
+}
+
 async function sendRosieMessage() {
   if (rosieStreaming) return;
 
-  const input   = document.getElementById('rosie-input');
-  const content = input.value.trim();
+  const input = document.getElementById('rosie-input');
+  const content = redactSecrets(input.value.trim());
   if (!content) return;
 
-  // Always read fresh from DB so a newly saved key is picked up instantly
   const freshSettings = await dbGet('settings', 'app');
-  const apiKey = (freshSettings?.apiKey || settings.apiKey || '').trim()
-    || document.getElementById('api-key').value.trim();
-
-  // Keep in-memory settings in sync
   if (freshSettings) settings = freshSettings;
+  const primary = getRosieConfig();
+  const typedKey = document.getElementById('rosie-api-key')?.value.trim()
+    || document.getElementById('api-key')?.value.trim()
+    || '';
+  if (!primary.apiKey && typedKey) primary.apiKey = typedKey;
 
-  if (!apiKey) {
+  if (!primary.apiKey) {
     toast('Add your API key in Settings first.', 'error');
     openSettings();
     return;
@@ -3116,86 +3720,49 @@ async function sendRosieMessage() {
 
   appendRosieMsg('user', content);
   rosieHistory.push({ role: 'user', content });
+  try { await persistRosieHistory(); } catch { /* the reply can still be saved */ }
 
   rosieStreaming = true;
   document.getElementById('rosie-send-btn').disabled = true;
+  document.getElementById('btn-new-rosie').disabled = true;
 
-  // Streaming bubble
   const bubble = appendRosieMsg('rosie', '');
   const cursor = document.createElement('span');
   cursor.className = 'streaming-cursor';
   bubble.appendChild(cursor);
 
+  const attempts = [primary, ...rosieFallbackConfigs(primary)];
+  let lastError = null;
   try {
-    const response = await fetch(getEndpoint(), {
-      method: 'POST',
-      headers: {
-        'Content-Type':  'application/json',
-        'Authorization': `Bearer ${apiKey}`,
-        'HTTP-Referer':  window.location.href,
-        'X-Title':       'Roleplay Chat',
-      },
-      body: JSON.stringify({
-        model:       getRosieModel(),
-        temperature: 0.85,
-        stream:      true,
-        messages: [
-          { role: 'system', content: ROSIE_SYSTEM },
-          ...rosieHistory,
-        ],
-      }),
-    });
-
-    if (!response.ok) {
-      const errBody = await response.json().catch(() => ({}));
-      const msg = safeProviderErrorMessage(errBody?.error?.message || errBody?.message, apiKey) || `HTTP ${response.status}`;
-      if (response.status === 401) throw new Error('API key rejected — open Settings and check your key is saved correctly.');
-      throw new Error(msg);
-    }
-
-    const reader  = response.body.getReader();
-    const decoder = new TextDecoder();
-    let accumulated = '';
-    let buffer = '';
-    let streamDone = false;
-
-    const handleLine = (line) => {
-      const t = line.trim();
-      if (!t.startsWith('data:')) return;
-      const data = t.slice(5).trim();
-      if (data === '[DONE]') { streamDone = true; return; }
+    for (let i = 0; i < attempts.length; i++) {
+      const config = attempts[i];
       try {
-        const delta = JSON.parse(data).choices?.[0]?.delta?.content;
-        if (delta) {
-          accumulated += delta;
-          bubble.textContent = accumulated;
-          bubble.appendChild(cursor);
-          document.getElementById('rosie-messages').scrollTop =
-            document.getElementById('rosie-messages').scrollHeight;
+        const accumulated = await streamRosieReply(config, bubble, cursor);
+        if (!accumulated.trim()) throw new Error('The AI provider ended the response without any reply text.');
+        bubble.textContent = accumulated;
+        rosieHistory.push({ role: 'assistant', content: accumulated });
+        if (i > 0) {
+          const label = (MODEL_LABELS[config.model] || config.model).split('—')[0].trim();
+          toast(`That model isn’t available, so Rosie used ${label}.`, '', 5000);
         }
-      } catch { /* incomplete/non-JSON line — skip */ }
-    };
-
-    while (!streamDone) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop();
-      for (const line of lines) { handleLine(line); if (streamDone) break; }
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
+        const retry = i < attempts.length - 1 && modelUnavailable(err.status, err.message);
+        if (!retry) break;
+        bubble.textContent = '';
+        bubble.appendChild(cursor);
+      }
     }
-    if (buffer) handleLine(buffer);
-
-    bubble.textContent = accumulated || '…';
-    rosieHistory.push({ role: 'assistant', content: accumulated });
-
-  } catch (err) {
-    bubble.textContent = 'oops, something went wrong 😓 — ' + friendlyError(err);
+    if (lastError) bubble.textContent = 'oops, something went wrong 😓 — ' + friendlyError(lastError);
+    try { await persistRosieHistory(); } catch { toast('Rosie replied, but the chat could not be saved.', 'error'); }
+  } finally {
+    rosieStreaming = false;
+    document.getElementById('rosie-send-btn').disabled = false;
+    document.getElementById('btn-new-rosie').disabled = false;
+    if (!mobileQuery.matches) document.getElementById('rosie-input').focus();
   }
-
-  rosieStreaming = false;
-  document.getElementById('rosie-send-btn').disabled = false;
-  if (!mobileQuery.matches) document.getElementById('rosie-input').focus();
 }
 
 // ─────────────────────────────────────────────
