@@ -505,14 +505,21 @@ function restoreTrigger(id) {
 
 // ─────────────────────────────────────────────
 // INTRO
-// Plays on every full page load (nothing is stored — a refresh plays it again).
+// Once per browser session (sessionStorage intro-seen). A reload in the same
+// tab skips it. The head script adds has-intro only when that flag is absent,
+// so a skipped load never paints the overlay. If sessionStorage throws, play.
 // Skip with the button, Escape, Enter, Space, or a tap on the backdrop.
 // The title flight is FLIP via the Web Animations API: the same element moves
 // from the center into #app-title. prefers-reduced-motion fades instead.
 // Timing and colors: #world-intro in style.css.
 // ─────────────────────────────────────────────
+const INTRO_SEEN_KEY = 'intro-seen';
 const INTRO_LOCK = '.settings-panel, #rosie-panel, #gaycheck-overlay, .modal-backdrop:not(#confirm-backdrop)';
 let introState = 'off';
+
+function markIntroSeen() {
+  try { sessionStorage.setItem(INTRO_SEEN_KEY, '1'); } catch (e) {}
+}
 
 function wait(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -549,6 +556,7 @@ function startWorldIntro() {
     abortIntro();
     return;
   }
+  markIntroSeen();
   introState = 'playing';
   headerTitle.setAttribute('aria-hidden', 'true');
   document.querySelectorAll(INTRO_LOCK).forEach(el => { el.inert = true; });
@@ -602,6 +610,7 @@ function guardIntroFocus(event) {
 
 function dismissIntro() {
   if (introState !== 'playing') return;
+  markIntroSeen();
   introState = 'leaving';
   document.getElementById('world-intro')?.classList.add('is-leaving');
   runDismiss().catch(error => {

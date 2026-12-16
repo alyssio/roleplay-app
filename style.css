@@ -2700,6 +2700,7 @@ input[type="range"] {
   overscroll-behavior: none;
 }
 #world-intro.is-leaving { pointer-events: none; }
+html:not(.has-intro) #world-intro { display: none; }
 html.has-intro #app-title { visibility: hidden; }
 html.has-intro #confirm-backdrop.open { z-index: 1002; }
 
