@@ -2,15 +2,19 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <script>
     (function () {
       try {
         if (sessionStorage.getItem('intro-seen') === '1') return;
       } catch (e) {}
+      // Phone layout only (same 600px break as the rest of the app). The class
+      // is set before first paint so a visit that will play the intro never
+      // flashes the site, and a wide screen never gets the class at all.
+      if (!window.matchMedia('(max-width: 600px)').matches) return;
       document.documentElement.classList.add('has-intro');
     })();
   </script>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
@@ -18,7 +22,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=48" />
+  <link rel="stylesheet" href="style.css?v=49" />
   <noscript>
     <style>
       #world-intro { display: none !important; }
@@ -64,7 +68,7 @@
     <div class="intro-copy">
       <p class="intro-mark" aria-hidden="true">🌸</p>
       <h1 id="intro-title" class="intro-title"><span class="intro-title-text">Aly's Lovely World</span></h1>
-      <button type="button" id="intro-enter" class="intro-enter">Enter the world</button>
+      <button type="button" id="intro-enter" class="intro-enter"><span class="intro-enter-face">Enter the world</span></button>
       <p id="intro-hint" class="intro-hint">Tap anywhere or press Escape</p>
     </div>
   </div>
@@ -797,7 +801,7 @@
       });
     })();
   </script>
-  <script src="script.js?v=109"></script>
+  <script src="script.js?v=110"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});

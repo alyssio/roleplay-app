@@ -505,12 +505,15 @@ function restoreTrigger(id) {
 
 // ─────────────────────────────────────────────
 // INTRO
-// Once per browser session (sessionStorage intro-seen). A reload in the same
-// tab skips it. The head script adds has-intro only when that flag is absent,
-// so a skipped load never paints the overlay. If sessionStorage throws, play.
+// Once per browser session (sessionStorage intro-seen), and only on the phone
+// layout (max-width: 600px). A reload in the same tab skips it. The head
+// script adds has-intro only when that flag is absent and the viewport is
+// narrow, so a skipped load — and every desktop load — never paints the
+// overlay. If sessionStorage throws, a phone still plays the intro.
 // Skip with the button, Escape, Enter, Space, or a tap on the backdrop.
-// The title flight is FLIP via the Web Animations API: the same element moves
-// from the center into #app-title. prefers-reduced-motion fades instead.
+// The title flight is FLIP via the Web Animations API: the same element springs
+// along a short arc into #app-title, eases past it, then sits on the header.
+// prefers-reduced-motion fades instead, with no spring. Easing is never linear.
 // Timing and colors: #world-intro in style.css.
 // ─────────────────────────────────────────────
 const INTRO_SEEN_KEY = 'intro-seen';
@@ -528,7 +531,41 @@ function wait(ms) {
 function readIntroFlightMs(intro) {
   const raw = intro ? getComputedStyle(intro).getPropertyValue('--intro-flight-ms') : '';
   const ms = parseFloat(raw);
-  return Number.isFinite(ms) && ms >= 0 ? ms : 680;
+  return Number.isFinite(ms) && ms >= 0 ? ms : 1040;
+}
+
+// One continuous arc. The spring (ease out, a few pixels past the header,
+// then the exact seat) is baked into the samples so segment joins cannot hitch.
+function introArcFrames(dx, dy, scale) {
+  const len = Math.hypot(dx, dy) || 1;
+  let nx = -dy / len;
+  let ny = dx / len;
+  if (nx < 0) { nx = -nx; ny = -ny; }
+  const bow = Math.min(24, len * 0.085);
+  const n = (v) => Math.round(v * 100) / 100;
+  // [time, distance along the line]. 1 is the header; 1.03 is the soft overshoot.
+  const samples = [
+    [0, 0],
+    [0.16, 0.28],
+    [0.32, 0.52],
+    [0.48, 0.72],
+    [0.64, 0.86],
+    [0.78, 0.96],
+    [0.88, 1.03],
+    [0.95, 1],
+    [1, 1],
+  ];
+  return samples.map(([t, along]) => {
+    const bowAmt = Math.sin(Math.min(along, 1) * Math.PI) * bow;
+    const x = dx * along + nx * bowAmt;
+    const y = dy * along + ny * bowAmt * 0.3;
+    const s = t >= 0.95 ? scale : 1 + (scale - 1) * Math.min(along, 1);
+    return {
+      offset: t,
+      easing: 'cubic-bezier(0.42, 0.42, 0.58, 0.58)',
+      transform: `translate3d(${n(x)}px, ${n(y)}px, 0) scale(${n(s)})`,
+    };
+  });
 }
 
 function abortIntro() {
@@ -678,18 +715,14 @@ async function runDismiss() {
   title.style.left = first.left + 'px';
   title.style.top = first.top + 'px';
 
-  const veilMs = Math.min(300, flightMs);
+  const veilMs = Math.min(420, flightMs);
   intro.querySelectorAll('.intro-backdrop, .intro-glow, .intro-streaks, .intro-petals, .intro-mark, .intro-enter, .intro-hint').forEach(el => {
     const from = getComputedStyle(el).opacity;
-    el.animate([{ opacity: from }, { opacity: 0 }], { duration: veilMs, easing: 'ease', fill: 'forwards' });
+    el.animate([{ opacity: from }, { opacity: 0 }], { duration: veilMs, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'forwards' });
   });
 
-  const flight = title.animate([
-    { transform: 'translate3d(0, 0, 0) scale(1)' },
-    { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})` },
-  ], {
+  const flight = title.animate(introArcFrames(dx, dy, scale), {
     duration: flightMs,
-    easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
     fill: 'forwards',
   });
   await Promise.race([flight.finished.catch(() => {}), wait(flightMs + 80)]);

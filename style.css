@@ -2663,25 +2663,27 @@ input[type="range"] {
 }
 
 /* ============================================================
-   INTRO
-   Tuned for portrait phones (about 360–390px wide).
+   INTRO — playful, soft spring. Portrait phones only.
+   Motion is transform and opacity. Nothing here is linear.
    Tweaks, all on #world-intro:
      --intro-streak-duration   how long the light streaks fall
-     --intro-title-delay       when the title starts forming
-     --intro-title-duration    title fade / condense
+     --intro-title-delay       when the title springs in
+     --intro-title-duration    title spring (then a slow breath)
      --intro-enter-delay       when the button appears (keep this short)
      --intro-enter-duration    button fade
-     --intro-flight-ms         title move into the header, in milliseconds
+     --intro-spring            soft overshoot, shared by the entrance
+     --intro-flight-ms         arc into the header, in milliseconds
      --intro-hot / --intro-blush / --intro-mist / --intro-glow
    The header title uses the same gradient as .app-title.
    ============================================================ */
 #world-intro {
   --intro-streak-duration: 1.22s;
-  --intro-title-duration: 0.82s;
-  --intro-title-delay: 0.34s;
-  --intro-enter-delay: 0.2s;
-  --intro-enter-duration: 0.32s;
-  --intro-flight-ms: 680;
+  --intro-title-duration: 0.92s;
+  --intro-title-delay: 0.2s;
+  --intro-enter-delay: 0.12s;
+  --intro-enter-duration: 0.46s;
+  --intro-spring: cubic-bezier(0.22, 1.32, 0.36, 1);
+  --intro-flight-ms: 1040;
   --intro-hot: var(--accent);
   --intro-blush: #ffb3d1;
   --intro-mist: #fff7fb;
@@ -2719,10 +2721,10 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   top: 43%;
   width: min(78vw, 300px);
   height: min(78vw, 300px);
-  transform: translate(-50%, -50%);
+  transform: translate3d(-50%, -50%, 0);
   background: radial-gradient(circle, var(--intro-glow) 0%, transparent 68%);
   opacity: 0;
-  animation: intro-fade var(--intro-title-duration) var(--intro-title-delay) ease both;
+  animation: intro-glow-in 0.95s var(--intro-title-delay) var(--intro-spring) both;
 }
 .intro-streaks,
 .intro-petals { overflow: hidden; contain: paint; }
@@ -2736,7 +2738,7 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   border-radius: var(--radius-full);
   background: linear-gradient(to bottom, transparent 0%, var(--c, #fff) 38%, var(--c, #fff) 62%, transparent 100%);
   opacity: 0;
-  animation: intro-streak var(--dur, var(--intro-streak-duration)) var(--d, 0s) ease-in both;
+  animation: intro-streak var(--dur, var(--intro-streak-duration)) var(--d, 0s) cubic-bezier(0.4, 0, 0.2, 1) both;
 }
 @keyframes intro-streak {
   0% { opacity: 0; transform: translate3d(0, -50%, 0); }
@@ -2753,7 +2755,7 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   border-radius: 80% 0 80% 0;
   background: var(--c, var(--intro-blush));
   opacity: 0;
-  animation: intro-petal var(--dur, 1.8s) var(--d, 0s) linear both;
+  animation: intro-petal var(--dur, 1.8s) var(--d, 0s) cubic-bezier(0.45, 0.05, 0.2, 1) both;
 }
 @keyframes intro-petal {
   0% { opacity: 0; transform: translate3d(0, -12vh, 0) rotate(0deg); }
@@ -2780,7 +2782,7 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   font-size: 1.45rem;
   line-height: 1;
   opacity: 0;
-  animation: intro-fade var(--intro-title-duration) var(--intro-title-delay) ease both;
+  animation: intro-mark-in 0.8s var(--intro-title-delay) var(--intro-spring) both;
 }
 .intro-title {
   display: inline-block;
@@ -2792,8 +2794,11 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   line-height: 1.15;
   letter-spacing: -0.02em;
   white-space: nowrap;
+  transform-origin: center center;
   opacity: 0;
-  animation: intro-title-in var(--intro-title-duration) var(--intro-title-delay) cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation:
+    intro-title-in var(--intro-title-duration) var(--intro-title-delay) var(--intro-spring) both,
+    intro-title-breathe 3.8s calc(var(--intro-title-delay) + var(--intro-title-duration)) ease-in-out infinite;
 }
 .intro-title.is-settled {
   animation: none;
@@ -2810,21 +2815,40 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   -webkit-text-fill-color: transparent;
 }
 @keyframes intro-title-in {
-  from { opacity: 0; letter-spacing: 0.18em; transform: translate3d(0, 12px, 0); }
-  to { opacity: 1; letter-spacing: -0.02em; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; transform: translate3d(0, 20px, 0) scale(0.94); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes intro-title-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.016); }
+}
+@keyframes intro-glow-in {
+  from { opacity: 0; transform: translate3d(-50%, -50%, 0) scale(0.9); }
+  to { opacity: 1; transform: translate3d(-50%, -50%, 0) scale(1); }
+}
+@keyframes intro-mark-in {
+  from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.9); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 @keyframes intro-fade {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-@keyframes intro-rise {
-  from { opacity: 0; transform: translate3d(0, 8px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+@keyframes intro-enter-pop {
+  from { transform: translate3d(0, 14px, 0) scale(0.92); }
+  to { transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes intro-enter-pulse {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.022, 0.988); }
 }
 
 .intro-enter {
   appearance: none;
   -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 48px;
   min-width: 196px;
   padding: 0 22px;
@@ -2838,11 +2862,25 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   line-height: 1;
   cursor: pointer;
   box-shadow: 0 8px 28px var(--accent-glow);
+  transform: translate3d(0, 0, 0) scale(1);
+  transform-origin: center center;
   opacity: 0;
-  animation: intro-rise var(--intro-enter-duration) var(--intro-enter-delay) ease both;
+  animation:
+    intro-fade var(--intro-enter-duration) var(--intro-enter-delay) ease both,
+    intro-enter-pop 0.7s var(--intro-enter-delay) var(--intro-spring) backwards;
+  transition: transform 0.42s cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+.intro-enter-face {
+  display: inline-block;
+  transform-origin: center center;
+  animation: intro-enter-pulse 2.8s calc(var(--intro-enter-delay) + 0.7s) ease-in-out infinite;
 }
 .intro-enter:hover { background: var(--accent-hover); }
-.intro-enter:active { transform: scale(0.98); }
+.intro-enter:active {
+  transform: scale(0.96, 0.9);
+  transition-duration: 0.08s;
+  transition-timing-function: cubic-bezier(0.3, 0, 0.3, 1);
+}
 .intro-enter:focus-visible {
   outline: 3px solid #fff;
   outline-offset: 3px;
@@ -2876,6 +2914,9 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   .intro-hint {
     animation: intro-fade 0.2s ease both;
   }
+  .intro-enter-face { animation: none; }
+  .intro-enter { transition: none; }
+  .intro-enter:active { transform: none; }
 }
 
 @media (forced-colors: active) {
