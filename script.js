@@ -599,7 +599,8 @@ function startWorldIntro() {
   const intro = document.getElementById('world-intro');
   const enterBtn = document.getElementById('intro-enter');
   const headerTitle = document.getElementById('app-title');
-  if (!intro || !enterBtn || !headerTitle || !document.documentElement.classList.contains('has-intro')) {
+  const phone = window.matchMedia('(max-width: 600px)').matches;
+  if (!phone || !intro || !enterBtn || !headerTitle || !document.documentElement.classList.contains('has-intro')) {
     abortIntro();
     return;
   }
@@ -729,6 +730,15 @@ async function runDismiss() {
   const dx = last.left - first.left;
   const dy = (last.top + last.height / 2) - (first.top + first.height / 2);
 
+  const titleMargin = getComputedStyle(title).marginBottom;
+  const holder = document.createElement('div');
+  holder.setAttribute('aria-hidden', 'true');
+  holder.style.width = first.width + 'px';
+  holder.style.height = first.height + 'px';
+  holder.style.margin = '0 0 ' + titleMargin + ' 0';
+  holder.style.flexShrink = '0';
+  title.parentNode.insertBefore(holder, title);
+
   title.style.position = 'fixed';
   title.style.left = first.left + 'px';
   title.style.top = first.top + 'px';
@@ -751,7 +761,16 @@ async function runDismiss() {
     });
   };
   fadeVeil('.intro-mark, .intro-enter, .intro-hint', Math.round(flightMs * 0.38));
-  fadeVeil('.intro-backdrop, .intro-shimmer, .intro-glow', Math.round(flightMs * 0.62));
+  fadeVeil('.intro-backdrop, .intro-shimmer, .intro-glow', Math.round(flightMs * 0.5));
+  const curtain = { duration: flightMs, easing: 'cubic-bezier(0.65, 0, 0.25, 1)', fill: 'forwards' };
+  intro.querySelector('.intro-curtain-top')?.animate(
+    [{ transform: 'translate3d(0, 0, 0)' }, { transform: 'translate3d(0, -100%, 0)' }],
+    curtain
+  );
+  intro.querySelector('.intro-curtain-bottom')?.animate(
+    [{ transform: 'translate3d(0, 0, 0)' }, { transform: 'translate3d(0, 100%, 0)' }],
+    curtain
+  );
   glow?.animate(
     [{ opacity: glowFrom }, { opacity: 0 }],
     { duration: Math.min(520, flightMs), easing: veilEase, fill: 'forwards' }

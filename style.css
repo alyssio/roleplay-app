@@ -2705,27 +2705,34 @@ html.has-intro #app-title { visibility: hidden; }
 html.has-intro .intro-copy { opacity: 1; }
 html.has-intro #confirm-backdrop.open { z-index: 1002; }
 
+.intro-curtain {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 52%;
+  z-index: 0;
+  background: #0f0f0f;
+  pointer-events: none;
+}
+.intro-curtain-top { top: 0; }
+.intro-curtain-bottom { bottom: 0; }
 .intro-backdrop,
 .intro-shimmer,
-.intro-glow { position: absolute; pointer-events: none; }
+.intro-glow { position: absolute; z-index: 1; pointer-events: none; }
 .intro-backdrop {
   inset: 0;
-  background:
-    radial-gradient(ellipse at 50% 42%, rgba(255, 45, 120, 0.16), transparent 58%),
-    #0f0f0f;
+  background: radial-gradient(ellipse at 50% 42%, rgba(255, 45, 120, 0.14), transparent 58%);
 }
 .intro-shimmer {
   left: 50%;
   top: 40%;
-  width: 130vmax;
-  height: 130vmax;
-  margin-left: -65vmax;
-  margin-top: -65vmax;
+  width: 120%;
+  height: 70%;
+  margin-left: -10%;
   border-radius: 50%;
-  background: radial-gradient(circle at 42% 46%, rgba(255, 45, 120, 0.4), rgba(255, 179, 209, 0.14) 38%, transparent 66%);
-  filter: blur(28px);
-  opacity: 0;
-  animation: intro-shimmer 18s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+  background: radial-gradient(ellipse at center, rgba(255, 45, 120, 0.22) 0%, rgba(255, 179, 209, 0.06) 46%, transparent 72%);
+  opacity: 0.8;
+  animation: intro-shimmer 26s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
 }
 .intro-glow {
   left: 50%;
@@ -2741,8 +2748,8 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
     intro-glow-breathe 8s 1.47s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
 }
 @keyframes intro-shimmer {
-  from { opacity: 0.2; transform: translate3d(-3%, -1%, 0) scale(1); }
-  to { opacity: 0.38; transform: translate3d(3%, 2%, 0) scale(1.05); }
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(10px, 14px, 0); }
 }
 @keyframes intro-glow-in {
   from { opacity: 0; transform: scale(0.94); }
@@ -2920,8 +2927,13 @@ html.has-intro #confirm-backdrop.open { z-index: 1002; }
   }
 }
 
+@media (min-width: 601px) {
+  #world-intro { display: none !important; }
+  html.has-intro #app-title { visibility: visible; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .intro-shimmer { display: none; }
+  .intro-shimmer { animation: none; }
   .intro-glow,
   .intro-title-glow,
   .intro-mark,
