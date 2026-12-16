@@ -505,12 +505,16 @@ function restoreTrigger(id) {
 
 // ─────────────────────────────────────────────
 // INTRO
-// Once per browser session (sessionStorage intro-seen). A reload in the same
-// tab skips it. The head script adds has-intro only when that flag is absent,
-// so a skipped load never paints the overlay. If sessionStorage throws, play.
+// Once per browser session (sessionStorage intro-seen), and only on the phone
+// layout (max-width: 600px). A reload in the same tab skips it. The head
+// script adds has-intro only when that flag is absent and the viewport is
+// narrow, so a skipped load — and every desktop load — never paints the
+// overlay. If sessionStorage throws, a phone still plays the intro.
 // Skip with the button, Escape, Enter, Space, or a tap on the backdrop.
-// The title flight is FLIP via the Web Animations API: the same element moves
-// from the center into #app-title. prefers-reduced-motion fades instead.
+// The title flight is one FLIP transform (translate and scale together) via the
+// Web Animations API: the same element glides on a short curve into #app-title
+// and crossfades onto it. One quint ease-out covers the whole flight.
+// prefers-reduced-motion fades instead. The glide does not pass the header.
 // Timing and colors: #world-intro in style.css.
 // ─────────────────────────────────────────────
 const INTRO_SEEN_KEY = 'intro-seen';
@@ -528,7 +532,41 @@ function wait(ms) {
 function readIntroFlightMs(intro) {
   const raw = intro ? getComputedStyle(intro).getPropertyValue('--intro-flight-ms') : '';
   const ms = parseFloat(raw);
-  return Number.isFinite(ms) && ms >= 0 ? ms : 680;
+  return Number.isFinite(ms) && ms >= 0 ? ms : 1000;
+}
+
+// One curve from the intro seat to the header. Samples are only the path.
+// Timing is a single ease on the animation, so the glide cannot restart mid-flight.
+// Along stays in 0..1, so the title cannot hop past the header.
+function introFlightFrames(dx, dy, scale) {
+  const len = Math.hypot(dx, dy) || 1;
+  let nx = -dy / len;
+  let ny = dx / len;
+  if (nx < 0) { nx = -nx; ny = -ny; }
+  const bow = Math.min(32, len * 0.075);
+  const n = (v) => Math.round(v * 100) / 100;
+  const steps = 24;
+  const frames = [];
+  for (let i = 0; i <= steps; i++) {
+    const along = i / steps;
+    const bowAmt = Math.sin(along * Math.PI) * bow;
+    frames.push({
+      offset: along,
+      transform: `translate3d(${n(dx * along + nx * bowAmt)}px, ${n(dy * along + ny * bowAmt)}px, 0) scale(${n(1 + (scale - 1) * along)})`,
+    });
+  }
+  return frames;
+}
+
+function paintIntroGradient(title) {
+  const text = title?.querySelector('.intro-title-text');
+  if (!text) return;
+  const width = text.getBoundingClientRect().width;
+  if (width < 2) return;
+  text.querySelectorAll('.intro-letter').forEach(letter => {
+    letter.style.backgroundSize = width + 'px 100%';
+    letter.style.backgroundPosition = (-letter.offsetLeft) + 'px 50%';
+  });
 }
 
 function abortIntro() {
@@ -542,6 +580,7 @@ function abortIntro() {
   const headerTitle = document.getElementById('app-title');
   if (headerTitle) {
     headerTitle.style.visibility = '';
+    headerTitle.style.opacity = '';
     headerTitle.removeAttribute('aria-hidden');
   }
   document.querySelectorAll(INTRO_LOCK).forEach(el => { el.inert = false; });
@@ -552,7 +591,8 @@ function startWorldIntro() {
   const intro = document.getElementById('world-intro');
   const enterBtn = document.getElementById('intro-enter');
   const headerTitle = document.getElementById('app-title');
-  if (!intro || !enterBtn || !headerTitle || !document.documentElement.classList.contains('has-intro')) {
+  const phone = window.matchMedia('(max-width: 600px)').matches;
+  if (!phone || !intro || !enterBtn || !headerTitle || !document.documentElement.classList.contains('has-intro')) {
     abortIntro();
     return;
   }
@@ -565,7 +605,15 @@ function startWorldIntro() {
   intro.addEventListener('click', onIntroClick);
   document.addEventListener('keydown', onIntroKey);
   document.addEventListener('focusin', guardIntroFocus);
+  intro.classList.add('intro-quiet-focus');
+  const revealFocus = () => intro.classList.remove('intro-quiet-focus');
+  intro.addEventListener('keydown', revealFocus, { once: true });
   enterBtn.focus({ preventScroll: true });
+  const paint = () => paintIntroGradient(document.getElementById('intro-title'));
+  paint();
+  document.fonts?.ready?.then(() => {
+    if (introState === 'playing') paint();
+  }).catch(() => {});
 }
 
 function onIntroClick() {
@@ -636,7 +684,7 @@ async function runDismiss() {
     if (intro?.animate) {
       const fade = intro.animate(
         [{ opacity: 1 }, { opacity: 0 }],
-        { duration: flightMs, easing: 'ease', fill: 'forwards' }
+        { duration: flightMs, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'forwards' }
       );
       await Promise.race([fade.finished.catch(() => {}), wait(flightMs + 60)]);
     }
@@ -644,13 +692,21 @@ async function runDismiss() {
     return;
   }
 
+  const glow = title.querySelector('.intro-title-glow');
+  const glowFrom = glow ? getComputedStyle(glow).opacity : '0';
+
   title.classList.add('is-settled');
   if (typeof title.getAnimations === 'function') {
-    title.getAnimations().forEach(animation => animation.cancel());
+    let running = [];
+    try { running = title.getAnimations({ subtree: true }); }
+    catch (e) { running = title.getAnimations(); }
+    running.forEach(animation => animation.cancel());
   }
   void title.offsetWidth;
   await introFontReady();
   if (introState === 'done') return;
+
+  paintIntroGradient(title);
 
   const first = title.getBoundingClientRect();
   const last = headerTitle.getBoundingClientRect();
@@ -666,6 +722,15 @@ async function runDismiss() {
   const dx = last.left - first.left;
   const dy = (last.top + last.height / 2) - (first.top + first.height / 2);
 
+  const titleMargin = getComputedStyle(title).marginBottom;
+  const holder = document.createElement('div');
+  holder.setAttribute('aria-hidden', 'true');
+  holder.style.width = first.width + 'px';
+  holder.style.height = first.height + 'px';
+  holder.style.margin = '0 0 ' + titleMargin + ' 0';
+  holder.style.flexShrink = '0';
+  title.parentNode.insertBefore(holder, title);
+
   title.style.position = 'fixed';
   title.style.left = first.left + 'px';
   title.style.top = first.top + 'px';
@@ -674,33 +739,72 @@ async function runDismiss() {
   title.style.zIndex = '860';
   title.style.pointerEvents = 'none';
   title.style.transformOrigin = '0% 50%';
+  title.style.willChange = 'transform';
   document.body.appendChild(title);
-  title.style.left = first.left + 'px';
-  title.style.top = first.top + 'px';
 
-  const veilMs = Math.min(300, flightMs);
-  intro.querySelectorAll('.intro-backdrop, .intro-glow, .intro-streaks, .intro-petals, .intro-mark, .intro-enter, .intro-hint').forEach(el => {
-    const from = getComputedStyle(el).opacity;
-    el.animate([{ opacity: from }, { opacity: 0 }], { duration: veilMs, easing: 'ease', fill: 'forwards' });
-  });
+  const veilEase = 'cubic-bezier(0.33, 0, 0.2, 1)';
+  const fadeVeil = (selector, duration) => {
+    intro.querySelectorAll(selector).forEach(el => {
+      const from = getComputedStyle(el).opacity;
+      el.animate(
+        [{ opacity: from }, { opacity: 0 }],
+        { duration, easing: veilEase, fill: 'forwards' }
+      );
+    });
+  };
+  fadeVeil('.intro-mark, .intro-enter, .intro-hint', Math.round(flightMs * 0.38));
+  fadeVeil('.intro-backdrop, .intro-shimmer, .intro-glow', Math.round(flightMs * 0.5));
+  const curtain = { duration: flightMs, easing: 'cubic-bezier(0.65, 0, 0.25, 1)', fill: 'forwards' };
+  intro.querySelector('.intro-curtain-top')?.animate(
+    [{ transform: 'translate3d(0, 0, 0)' }, { transform: 'translate3d(0, -100%, 0)' }],
+    curtain
+  );
+  intro.querySelector('.intro-curtain-bottom')?.animate(
+    [{ transform: 'translate3d(0, 0, 0)' }, { transform: 'translate3d(0, 100%, 0)' }],
+    curtain
+  );
+  glow?.animate(
+    [{ opacity: glowFrom }, { opacity: 0 }],
+    { duration: Math.min(520, flightMs), easing: veilEase, fill: 'forwards' }
+  );
 
-  const flight = title.animate([
-    { transform: 'translate3d(0, 0, 0) scale(1)' },
-    { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})` },
-  ], {
+  const flight = title.animate(introFlightFrames(dx, dy, scale), {
     duration: flightMs,
     easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
     fill: 'forwards',
   });
-  await Promise.race([flight.finished.catch(() => {}), wait(flightMs + 80)]);
-  if (introState === 'done') return;
 
+  const handoffMs = Math.round(flightMs * 0.12);
+  await Promise.race([flight.finished.catch(() => {}), wait(Math.max(0, flightMs - handoffMs))]);
+  if (introState === 'done') {
+    title.style.willChange = '';
+    return;
+  }
+
+  const crossEase = 'cubic-bezier(0.4, 0, 0.2, 1)';
   headerTitle.style.visibility = 'visible';
+  headerTitle.style.opacity = '0';
+  const headerFade = headerTitle.animate(
+    [{ opacity: 0 }, { opacity: 1 }],
+    { duration: handoffMs, easing: crossEase, fill: 'forwards' }
+  );
   const cross = title.animate(
     [{ opacity: 1 }, { opacity: 0 }],
-    { duration: 90, easing: 'ease', fill: 'forwards' }
+    { duration: handoffMs, easing: crossEase, fill: 'forwards' }
   );
-  await Promise.race([cross.finished.catch(() => {}), wait(140)]);
+  await Promise.race([
+    Promise.all([
+      flight.finished.catch(() => {}),
+      cross.finished.catch(() => {}),
+      headerFade.finished.catch(() => {}),
+    ]),
+    wait(handoffMs + 80),
+  ]);
+
+  headerTitle.style.opacity = '';
+  headerFade.cancel();
+  title.style.willChange = '';
+  if (introState === 'done') return;
   finishIntro();
 }
 
@@ -712,12 +816,13 @@ function finishIntro() {
   const intro = document.getElementById('world-intro');
   intro?.removeEventListener('click', onIntroClick);
   document.getElementById('intro-title')?.remove();
+  document.documentElement.classList.remove('has-intro');
   const headerTitle = document.getElementById('app-title');
   if (headerTitle) {
     headerTitle.style.visibility = '';
+    headerTitle.style.opacity = '';
     headerTitle.removeAttribute('aria-hidden');
   }
-  document.documentElement.classList.remove('has-intro');
   if (intro) intro.hidden = true;
   document.querySelectorAll(INTRO_LOCK).forEach(el => { el.inert = false; });
   syncPageInert();
