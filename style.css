@@ -2679,7 +2679,7 @@ input[type="range"] {
   --intro-title-delay: 0.16s;
   --intro-enter-delay: 0.42s;
   --intro-enter-duration: 0.7s;
-  --intro-flight-ms: 1000;
+  --intro-flight-ms: 760;
   --intro-hot: var(--accent);
   --intro-blush: #ffb3d1;
   --intro-mist: #fff7fb;

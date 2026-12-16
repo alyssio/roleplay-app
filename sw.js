@@ -1,4 +1,4 @@
-const CACHE = 'roleplay-v93';
+const CACHE = 'roleplay-v94';
 
 self.addEventListener('install', () => self.skipWaiting());
 

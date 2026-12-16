@@ -511,9 +511,10 @@ function restoreTrigger(id) {
 // narrow, so a skipped load — and every desktop load — never paints the
 // overlay. If sessionStorage throws, a phone still plays the intro.
 // Skip with the button, Escape, Enter, Space, or a tap on the backdrop.
-// The title flight is FLIP via the Web Animations API: the same element follows
-// a short arc into #app-title and crossfades onto it. prefers-reduced-motion
-// fades instead. The arc eases; it does not pass the header.
+// The title flight is one FLIP transform (translate and scale together) via the
+// Web Animations API: the same element glides on a short curve into #app-title
+// and crossfades onto it. One quint ease-out covers the whole flight.
+// prefers-reduced-motion fades instead. The glide does not pass the header.
 // Timing and colors: #world-intro in style.css.
 // ─────────────────────────────────────────────
 const INTRO_SEEN_KEY = 'intro-seen';
@@ -534,36 +535,27 @@ function readIntroFlightMs(intro) {
   return Number.isFinite(ms) && ms >= 0 ? ms : 1000;
 }
 
-// A short sideways bow into the header, then a hold on the exact seat.
-// Along never passes 1, so the title cannot hop past the header.
-function introArcFrames(dx, dy, scale) {
+// One curve from the intro seat to the header. Samples are only the path.
+// Timing is a single ease on the animation, so the glide cannot restart mid-flight.
+// Along stays in 0..1, so the title cannot hop past the header.
+function introFlightFrames(dx, dy, scale) {
   const len = Math.hypot(dx, dy) || 1;
   let nx = -dy / len;
   let ny = dx / len;
   if (nx < 0) { nx = -nx; ny = -ny; }
-  const bow = Math.min(14, len * 0.045);
+  const bow = Math.min(32, len * 0.075);
   const n = (v) => Math.round(v * 100) / 100;
-  const samples = [
-    [0, 0],
-    [0.22, 0.26],
-    [0.42, 0.52],
-    [0.62, 0.76],
-    [0.8, 0.94],
-    [0.9, 1],
-    [1, 1],
-  ];
-  return samples.map(([t, along], index) => {
-    const bowAmt = Math.sin(Math.min(along, 1) * Math.PI) * bow;
-    const x = dx * along + nx * bowAmt;
-    const y = dy * along + ny * bowAmt * 0.2;
-    const s = 1 + (scale - 1) * along;
-    const frame = {
-      offset: t,
-      transform: `translate3d(${n(x)}px, ${n(y)}px, 0) scale(${n(s)})`,
-    };
-    if (index < samples.length - 1) frame.easing = 'cubic-bezier(0.33, 0.15, 0.25, 1)';
-    return frame;
-  });
+  const steps = 24;
+  const frames = [];
+  for (let i = 0; i <= steps; i++) {
+    const along = i / steps;
+    const bowAmt = Math.sin(along * Math.PI) * bow;
+    frames.push({
+      offset: along,
+      transform: `translate3d(${n(dx * along + nx * bowAmt)}px, ${n(dy * along + ny * bowAmt)}px, 0) scale(${n(1 + (scale - 1) * along)})`,
+    });
+  }
+  return frames;
 }
 
 function paintIntroGradient(title) {
@@ -776,8 +768,9 @@ async function runDismiss() {
     { duration: Math.min(520, flightMs), easing: veilEase, fill: 'forwards' }
   );
 
-  const flight = title.animate(introArcFrames(dx, dy, scale), {
+  const flight = title.animate(introFlightFrames(dx, dy, scale), {
     duration: flightMs,
+    easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
     fill: 'forwards',
   });
 
