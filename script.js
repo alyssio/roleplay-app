@@ -4343,16 +4343,30 @@ async function proxyJson(target) {
   catch { throw new Error('The server did not return JSON.'); }
 }
 
-async function chubFetch(path) {
-  const target = new URL(path, CHUB_API);
-  if (target.origin !== CHUB_API) throw new Error('Blocked request.');
-  const res = await fetch(proxyUrl(target.href));
+async function chubFetchVia(url) {
+  // Plain GET, no custom headers: anything else makes the browser send a CORS
+  // preflight (OPTIONS), which api.chub.ai answers with 403.
+  const res = await fetch(url, { credentials: 'omit' });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     if (res.status === 429) throw new Error('Chub is rate-limiting requests. Wait a minute and try again.');
     throw new Error(`${res.status} — ${body.slice(0, 300) || 'no details'}`);
   }
   return res.json();
+}
+
+// api.chub.ai now blocks requests from the Cloudflare Worker (403 "Blocked"
+// page) but allows browsers directly (Access-Control-Allow-Origin: *), so ask
+// Chub directly first and only use the proxy if that fails.
+async function chubFetch(path) {
+  const target = new URL(path, CHUB_API);
+  if (target.origin !== CHUB_API) throw new Error('Blocked request.');
+  try {
+    return await chubFetchVia(target.href);
+  } catch (directErr) {
+    try { return await chubFetchVia(proxyUrl(target.href)); }
+    catch { throw directErr; } // the direct error is the more useful one
+  }
 }
 
 // Merges one Chub search per tag in CHUB_MLM_TAGS into a single stream, each
