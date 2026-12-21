@@ -985,11 +985,13 @@ button.char-row-name {
 .composer-tools {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
   position: relative;
   z-index: 5;
   margin: 0 4px 8px;
 }
-.composer-tools:has(#btn-chat-thinking[hidden]) { display: none; }
+.composer-tools:not(:has(button:not([hidden]))) { display: none; }
 .thinking-pill {
   display: inline-flex;
   align-items: center;

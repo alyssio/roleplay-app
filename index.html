@@ -34,7 +34,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=53" />
+  <link rel="stylesheet" href="style.css?v=54" />
   <noscript>
     <style>
       #world-intro { display: none !important; }
@@ -241,6 +241,9 @@
 
       <p id="chat-status" role="status" hidden></p>
       <div class="composer-tools">
+        <button type="button" id="btn-writing-mode" class="thinking-pill" aria-pressed="false" aria-label="SFW writing style. Activate to use intimate writing style.">
+          <span class="writing-mode-label">SFW</span>
+        </button>
         <button type="button" id="btn-chat-thinking" class="thinking-pill" hidden aria-pressed="false">
           <span aria-hidden="true">🧠</span>
           <span class="thinking-pill-label">Off</span>
@@ -335,6 +338,11 @@
           <p class="field-hint">Lower is steadier. Higher varies more.</p>
         </div>
         <div class="form-group">
+          <label for="history-budget">History budget</label>
+          <input type="number" id="history-budget" min="4000" max="128000" step="1000" inputmode="numeric" />
+          <p class="field-hint">Recent tokens sent to non-Groq models. Groq stays at 2,400. Default 56,000. Older turns roll into story memory.</p>
+        </div>
+        <div class="form-group">
           <label class="checkbox-label">
             <input type="checkbox" id="ooc-enabled" />
             <span class="checkbox-custom"></span>
@@ -348,7 +356,7 @@
 
       <details class="settings-section" id="settings-rosie" open>
         <summary>Rosie</summary>
-        <p class="field-hint">Recommended uses Claude Opus 5.5 on OpenRouter when that key is saved. Otherwise she uses your roleplay model.</p>
+        <p class="field-hint">Recommended uses GLM 5.3 on OpenRouter when that key is saved. Otherwise she uses your roleplay model.</p>
         <div class="form-group">
           <label for="rosie-provider-select">Rosie's provider</label>
           <select id="rosie-provider-select">
@@ -801,7 +809,7 @@
       });
     })();
   </script>
-  <script src="script.js?v=115"></script>
+  <script src="script.js?v=116"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
