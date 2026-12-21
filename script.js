@@ -873,6 +873,7 @@ const PROVIDERS = {
   google:     { label: 'Google AI Studio Key', placeholder: 'AIza… (free tier on Hydrogen and Flash-Lite)', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' },
   deepseek:   { label: 'DeepSeek API Key', placeholder: 'sk-…',     endpoint: 'https://api.deepseek.com/v1/chat/completions' },
   openrouter: { label: 'OpenRouter API Key', placeholder: 'sk-or-…', endpoint: 'https://openrouter.ai/api/v1/chat/completions' },
+  zai:        { label: 'Z.ai API Key', placeholder: 'Z.ai key', endpoint: 'https://api.z.ai/api/paas/v4/chat/completions' },
 };
 
 // Ids checked against each provider's docs / model list on 16 Dec 2026.
@@ -887,6 +888,7 @@ const PROVIDER_MODELS = {
     'deepseek/deepseek-v4.1-flash-1017',
     'moonshotai/kimi-k3.1-pro',
   ],
+  zai: ['glm-5.3', 'glm-5.3-flash', 'glm-5.4'],
 };
 
 // Previously offered ids that the provider no longer serves. A saved pick
@@ -925,6 +927,7 @@ function getDefaultModel(provider = settings.provider || 'deepseek') {
 
 function reasoningInfo(provider, model) {
   if (provider === 'deepseek') return { kind: 'deepseek', canDisable: true };
+  if (provider === 'zai') return { kind: 'zai', mandatory: true, onEffort: 'low' };
   if (provider === 'openrouter') return OPENROUTER_REASONING[model] || null;
   return null;
 }
@@ -993,6 +996,11 @@ function createVisibleStream() {
 function applyReasoning(body, provider, model, enabled) {
   const info = reasoningInfo(provider, model);
   if (!info) return;
+  if (provider === 'zai') {
+    body.thinking = { type: 'enabled' };
+    body.reasoning_effort = 'low';
+    return;
+  }
   if (provider === 'deepseek') {
     const on = !!enabled;
     body.thinking = { type: on ? 'enabled' : 'disabled' };
@@ -1024,6 +1032,9 @@ const MODEL_LABELS = {
   'deepseek-v4-pro':                     'DeepSeek V4 Pro — smarter, pricier',
   'deepseek/deepseek-v4.1-flash-1017':   'DeepSeek V4.1 Flash (Oct 17) — cheap OpenRouter fallback',
   'z-ai/glm-5.3':                        'GLM 5.3 — primary OpenRouter model',
+  'glm-5.3':                             'GLM 5.3',
+  'glm-5.3-flash':                       'GLM 5.3 Flash',
+  'glm-5.4':                             'GLM 5.4',
   'moonshotai/kimi-k3.1-pro':            'Kimi K3.1 Pro — premium, expensive',
 };
 
@@ -1679,6 +1690,7 @@ function openCharModal(charId = null) {
     deleteBtn.style.display = '';
     document.getElementById('btn-back-char-modal').style.display = 'none';
     document.getElementById('char-name').value         = char.name;
+    setCharWritingMode(char.writingMode);
     document.getElementById('char-personality').value  = char.personality;
     document.getElementById('char-opening').value      = char.openingMessage || '';
     loadSpotifyField(char.spotifyUrl || '');
@@ -1688,6 +1700,7 @@ function openCharModal(charId = null) {
     deleteBtn.style.display = 'none';
     document.getElementById('btn-back-char-modal').style.display = '';
     document.getElementById('char-name').value         = '';
+    setCharWritingMode('sfw');
     document.getElementById('char-personality').value  = '';
     document.getElementById('char-opening').value      = '';
     loadSpotifyField('');
@@ -1724,6 +1737,7 @@ function saveCharDraft() {
       personality: document.getElementById('char-personality').value,
       opening:     document.getElementById('char-opening').value,
       spotify:     document.getElementById('char-spotify').value,
+      writingMode: selectedWritingMode(),
       avatar:      charAvatarData,
       tags:        pendingJaiTags,
     }));
@@ -1742,6 +1756,7 @@ function restoreCharDraft() {
     if (draft.personality != null) document.getElementById('char-personality').value = draft.personality;
     if (draft.opening     != null) document.getElementById('char-opening').value     = draft.opening;
     if (draft.spotify)     loadSpotifyField(draft.spotify);
+    if (draft.writingMode) setCharWritingMode(draft.writingMode);
     if (Array.isArray(draft.tags)) pendingJaiTags = draft.tags;
     if (draft.avatar)      {
       charAvatarData = draft.avatar;
@@ -1873,6 +1888,7 @@ async function saveCharacter() {
     openingMessage: openingMsg,
     spotifyUrl:     spotifyUrl || null,
     tags:           pendingJaiTags.length ? pendingJaiTags : existing?.tags,
+    writingMode:    selectedWritingMode(),
     ...(pendingCharNsfw == null ? {} : { nsfw: pendingCharNsfw }),
   };
   pendingJaiTags = [];
@@ -2125,7 +2141,6 @@ async function openChat(charId, usePersona = true, { fromHistory = false } = {})
   renderMessages();
   updateChatControls();
   syncChatThinking();
-  syncWritingMode();
   scrollToBottom();
   document.getElementById('btn-back').focus({ preventScroll: true });
   setupMusicPlayer(char.spotifyUrl);
@@ -2766,75 +2781,22 @@ function historyTokenLimit() {
   return DEFAULT_HISTORY_TOKENS;
 }
 
-function characterLooksNsfw(character) {
-  if (!character) return false;
-  if (character.nsfw === true || character.nsfw === 'true' || character.nsfw === 1) return true;
-  if (typeof character.rating === 'string' && /\b(nsfw|explicit|adult|mature)\b/i.test(character.rating)) return true;
-  const tags = [];
-  for (const source of [character.tags, character.topics]) {
-    if (!Array.isArray(source)) continue;
-    for (const tag of source) {
-      if (typeof tag === 'string') tags.push(tag);
-      else if (tag && typeof tag === 'object') tags.push(tag.slug || tag.name || '');
-    }
-  }
-  return tags.some(tag => /\b(nsfw|smut|explicit|erotica|lemon|nsfl)\b/i.test(String(tag)));
+function selectedWritingMode(group = 'char-writing-mode') {
+  return document.querySelector(`input[name="${group}"]:checked`)?.value === 'nsfw' ? 'nsfw' : 'sfw';
 }
 
-function effectiveWritingMode(character, chat) {
-  const pick = chat?.writingMode;
-  if (pick === 'sfw' || pick === 'nsfw') return pick;
-  return characterLooksNsfw(character) ? 'nsfw' : 'sfw';
+function setCharWritingMode(mode) {
+  const value = mode === 'nsfw' ? 'nsfw' : 'sfw';
+  const input = document.querySelector(`input[name="char-writing-mode"][value="${value}"]`);
+  if (input) input.checked = true;
 }
 
-function writingCraftFor(character, chat) {
-  const mode = effectiveWritingMode(character, chat);
-  return mode === 'nsfw' ? `${SFW_WRITING_CRAFT}\n\n${NSFW_WRITING_CRAFT}` : SFW_WRITING_CRAFT;
+function effectiveWritingMode(character) {
+  return character?.writingMode === 'nsfw' ? 'nsfw' : 'sfw';
 }
 
-function syncWritingMode() {
-  const btn = document.getElementById('btn-writing-mode');
-  if (!btn) return;
-  const mode = currentChar && currentChat ? effectiveWritingMode(currentChar, currentChat) : 'sfw';
-  const label = btn.querySelector('.writing-mode-label');
-  if (label) label.textContent = mode === 'nsfw' ? 'NSFW' : 'SFW';
-  btn.setAttribute('aria-pressed', mode === 'nsfw' ? 'true' : 'false');
-  const auto = currentChat?.writingMode !== 'sfw' && currentChat?.writingMode !== 'nsfw';
-  btn.setAttribute('aria-label', mode === 'nsfw'
-    ? `Intimate writing style${auto ? ', from this character' : ''}. Activate for SFW writing style.`
-    : `SFW writing style${auto ? ', from this character' : ''}. Activate for intimate writing style.`);
-}
-
-async function persistChatMeta(chat, patch) {
-  await dbWrite('chats', (tx, abort) => {
-    const store = tx.objectStore('chats');
-    const request = store.get(chat.id);
-    request.onsuccess = () => {
-      const saved = request.result;
-      if (!saved) {
-        abort(new Error('This chat is no longer available.'));
-        return;
-      }
-      store.put({ ...saved, ...patch });
-    };
-  });
-  Object.assign(chat, patch);
-}
-
-async function toggleWritingMode() {
-  if (busyChat || !currentChat || !currentChar) return;
-  const chat = currentChat;
-  const next = effectiveWritingMode(currentChar, chat) === 'nsfw' ? 'sfw' : 'nsfw';
-  const previous = chat.writingMode;
-  chat.writingMode = next;
-  syncWritingMode();
-  try {
-    await persistChatMeta(chat, { writingMode: next });
-  } catch {
-    if (chat.writingMode === next) chat.writingMode = previous;
-    syncWritingMode();
-    toast('Could not save the writing style.', 'error');
-  }
+function writingCraftFor(character) {
+  return effectiveWritingMode(character) === 'nsfw' ? `${SFW_WRITING_CRAFT}\n\n${NSFW_WRITING_CRAFT}` : SFW_WRITING_CRAFT;
 }
 
 function storyMemoryPatch(chat, messages) {
@@ -2978,7 +2940,7 @@ function buildAPIMessages(chat, character, usePersona, historyMessages = chat.me
     'Respond to the user’s latest turn and carry forward established events, decisions, and unresolved goals. Let the character take initiative when it fits their motives and circumstances.',
     'Base the character’s reactions on what they could have observed, learned, or reasonably inferred. Private narration from the user can inform the writing without becoming character knowledge.',
     'Leave the user’s new dialogue, actions, thoughts, and decisions to them. Use concrete details and let the scene and character’s voice guide the pace and length of the reply.',
-    writingCraftFor(character, chat),
+    writingCraftFor(character),
     `Character card:\n${resolveNames(character.personality)}`,
   ].join('\n\n');
 
@@ -3842,9 +3804,6 @@ async function init() {
 
   // Send
   document.getElementById('send-btn').addEventListener('click', sendMessage);
-  document.getElementById('btn-writing-mode').addEventListener('click', () => {
-    void toggleWritingMode();
-  });
   document.getElementById('btn-chat-thinking').addEventListener('click', () => {
     const provider = settings.provider || 'deepseek';
     const info = reasoningInfo(provider, settings.model || getDefaultModel(provider));
@@ -4011,6 +3970,8 @@ Return ONLY the JSON object, no markdown, no explanation.`;
     document.getElementById('review-name').value        = parsed.name        || '';
     document.getElementById('review-personality').value = parsed.personality  || '';
     document.getElementById('review-opening').value     = parsed.openingMessage || '';
+    const reviewSfw = document.querySelector('input[name="review-writing-mode"][value="sfw"]');
+    if (reviewSfw) reviewSfw.checked = true;
 
     closeImportDesc();
     rememberTrigger('import-review-backdrop');
@@ -4048,6 +4009,7 @@ async function applyImportReview() {
     avatar:         null,
     personality,
     openingMessage: openingMsg,
+    writingMode:    selectedWritingMode('review-writing-mode'),
   };
 
   await dbPut('characters', char);
@@ -4438,13 +4400,7 @@ async function showVibePicker() {
     return;
   }
 
-  // Reset to question state
-  document.getElementById('vibe-question').style.display  = '';
-  document.getElementById('vibe-response').style.display  = 'none';
-  rememberTrigger('vibe-modal-backdrop');
-  document.getElementById('vibe-modal-backdrop').classList.add('open');
-  syncPageInert();
-  document.getElementById('vibe-fluff').focus({ preventScroll: true });
+  await saveCharacter();
 }
 
 async function handleVibePick(type) {
@@ -5582,6 +5538,7 @@ async function importChubChar(fullPath, name, btn) {
     }
     pendingJaiTags = importedTags;
     pendingCharNsfw = [node.nsfw, cardData?.nsfw].some(value => value === true || value === 'true' || value === 1);
+    setCharWritingMode(pendingCharNsfw ? 'nsfw' : 'sfw');
     document.getElementById('char-name').value        = charName;
     document.getElementById('char-personality').value = personality;
     const openingField  = document.getElementById('char-opening');
@@ -5648,6 +5605,7 @@ async function importJaiChar(_id, name, avatarUrl, description, btn) {
     openCharModal();
     pendingJaiTags = jaiTags; // after openCharModal(), which clears it
     pendingCharNsfw = jaiTags.some(tag => /\b(nsfw|smut|explicit|erotica|lemon|nsfl)\b/i.test(tag));
+    setCharWritingMode(pendingCharNsfw ? 'nsfw' : 'sfw');
     document.getElementById('char-name').value        = name || '';
     document.getElementById('char-personality').value = personality;
     document.getElementById('char-opening').value     = opening;
