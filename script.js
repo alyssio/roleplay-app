@@ -144,7 +144,7 @@ async function createChatIfMissing(character) {
   return chat;
 }
 
-async function persistChatMessages(chat, messages) {
+async function persistChatMessages(chat, messages, patch = null) {
   await dbWrite('chats', (tx, abort) => {
     const store = tx.objectStore('chats');
     const request = store.get(chat.id);
@@ -154,11 +154,14 @@ async function persistChatMessages(chat, messages) {
         abort(new Error('This chat changed in another tab. Reopen it before trying again.'));
         return;
       }
-      store.put({ ...saved, messages });
+      const next = { ...saved, messages };
+      if (patch) Object.assign(next, patch);
+      store.put(next);
     };
   });
 
   chat.messages = messages;
+  if (patch) Object.assign(chat, patch);
   chatCounts?.set(chat.id, messages.filter(msg => msg.role === 'assistant').length);
   noteChatActivity(chat.id, messages);
   characterOrderStale = true;
@@ -870,6 +873,7 @@ const PROVIDERS = {
   google:     { label: 'Google AI Studio Key', placeholder: 'AIza… (free tier on Hydrogen and Flash-Lite)', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' },
   deepseek:   { label: 'DeepSeek API Key', placeholder: 'sk-…',     endpoint: 'https://api.deepseek.com/v1/chat/completions' },
   openrouter: { label: 'OpenRouter API Key', placeholder: 'sk-or-…', endpoint: 'https://openrouter.ai/api/v1/chat/completions' },
+  zai:        { label: 'Z.ai API Key', placeholder: 'Z.ai key', endpoint: 'https://api.z.ai/api/paas/v4/chat/completions' },
 };
 
 // Ids checked against each provider's docs / model list on 16 Dec 2026.
@@ -880,11 +884,11 @@ const PROVIDER_MODELS = {
   google:     ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-4-neon', 'gemini-4-carbon'],
   deepseek:   ['deepseek-flash', 'deepseek-v4-pro'],
   openrouter: [
-    'deepseek/deepseek-v4.1-flash-1017',
     'z-ai/glm-5.3',
-    'anthropic/claude-opus-5.5',
+    'deepseek/deepseek-v4.1-flash-1017',
     'moonshotai/kimi-k3.1-pro',
   ],
+  zai: ['glm-5.3', 'glm-5.3-flash', 'glm-5.4'],
 };
 
 // Previously offered ids that the provider no longer serves. A saved pick
@@ -902,10 +906,11 @@ const RETIRED_MODELS = {
     'deepseek/deepseek-chat-v3-0324',
     'deepseek/deepseek-r1',
     'deepseek/deepseek-chat',
+    'anthropic/claude-opus-5.5',
   ],
 };
 
-const ROSIE_MODEL = 'anthropic/claude-opus-5.5';
+const ROSIE_MODEL = 'z-ai/glm-5.3';
 const ROSIE_FALLBACK_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
 
 // OpenRouter `reasoning` support, from GET /api/v1/models on 16 Dec 2026.
@@ -913,7 +918,6 @@ const ROSIE_FALLBACK_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
 const OPENROUTER_REASONING = {
   'deepseek/deepseek-v4.1-flash-1017': { canDisable: true, onEffort: 'low' },
   'moonshotai/kimi-k3.1-pro':          { canDisable: true, onEffort: 'low' },
-  'anthropic/claude-opus-5.5':         { mandatory: true, onEffort: 'low' },
   'z-ai/glm-5.3':                      { mandatory: true, onEffort: 'low' },
 };
 
@@ -923,6 +927,7 @@ function getDefaultModel(provider = settings.provider || 'deepseek') {
 
 function reasoningInfo(provider, model) {
   if (provider === 'deepseek') return { kind: 'deepseek', canDisable: true };
+  if (provider === 'zai') return { kind: 'zai', mandatory: true, onEffort: 'low' };
   if (provider === 'openrouter') return OPENROUTER_REASONING[model] || null;
   return null;
 }
@@ -991,6 +996,11 @@ function createVisibleStream() {
 function applyReasoning(body, provider, model, enabled) {
   const info = reasoningInfo(provider, model);
   if (!info) return;
+  if (provider === 'zai') {
+    body.thinking = { type: 'enabled' };
+    body.reasoning_effort = 'low';
+    return;
+  }
   if (provider === 'deepseek') {
     const on = !!enabled;
     body.thinking = { type: on ? 'enabled' : 'disabled' };
@@ -1021,8 +1031,10 @@ const MODEL_LABELS = {
   'deepseek-flash':                      'DeepSeek V4.1 Flash — latest (recommended)',
   'deepseek-v4-pro':                     'DeepSeek V4 Pro — smarter, pricier',
   'deepseek/deepseek-v4.1-flash-1017':   'DeepSeek V4.1 Flash (Oct 17) — cheap OpenRouter fallback',
-  'z-ai/glm-5.3':                        'GLM 5.3 — cheap alternative',
-  'anthropic/claude-opus-5.5':           'Claude Opus 5.5 — Rosie default',
+  'z-ai/glm-5.3':                        'GLM 5.3 — primary OpenRouter model',
+  'glm-5.3':                             'GLM 5.3',
+  'glm-5.3-flash':                       'GLM 5.3 Flash',
+  'glm-5.4':                             'GLM 5.4',
   'moonshotai/kimi-k3.1-pro':            'Kimi K3.1 Pro — premium, expensive',
 };
 
@@ -1154,7 +1166,7 @@ function savedOpenRouterKey(source = settings) {
 }
 
 // Rosie uses her own provider, model, and key when those are set.
-// Recommended (all blank) is Claude Opus 5.5 on OpenRouter if an OpenRouter
+// Recommended (all blank) is GLM 5.3 on OpenRouter if an OpenRouter
 // key is already saved, and the roleplay provider/model/key otherwise.
 function getRosieConfig(source = settings) {
   const chatProvider = source.provider || 'deepseek';
@@ -1217,7 +1229,7 @@ function updateRosieModelOptions() {
   const current = select.value;
   const provider = document.getElementById('rosie-provider-select').value;
   const models = provider ? (PROVIDER_MODELS[provider] || []) : [];
-  const recommended = provider === 'openrouter' ? 'Recommended — Claude Opus 5.5' : 'Recommended';
+  const recommended = provider === 'openrouter' ? 'Recommended — GLM 5.3' : 'Recommended';
   select.innerHTML = `<option value="">${escapeHtml(recommended)}</option>`
     + models.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(MODEL_LABELS[m] || m)}</option>`).join('')
     + (provider ? '<option value="custom">Custom…</option>' : '');
@@ -1266,6 +1278,8 @@ function populateSettingsForm() {
   document.getElementById('persona-name').value        = settings.persona?.name        || '';
   document.getElementById('persona-desc').value        = settings.persona?.description || '';
   document.getElementById('ooc-enabled').checked       = settings.oocEnabled ?? true;
+  const historyBudget = document.getElementById('history-budget');
+  if (historyBudget) historyBudget.value = settings.historyTokenBudget || 56000;
   const syncKey = document.getElementById('hidden-sync-key');
   if (syncKey) syncKey.value = settings.hiddenSyncKey || '';
 
@@ -1343,6 +1357,7 @@ async function saveSettings({ silent = false, close = false } = {}) {
     model,
     thinkingEnabled: document.getElementById('thinking-enabled').checked,
     temperature: parseFloat(document.getElementById('temperature').value),
+    historyTokenBudget: readHistoryBudget(),
     oocEnabled:  document.getElementById('ooc-enabled').checked,
     rosieProvider: document.getElementById('rosie-provider-select').value,
     rosieModel,
@@ -1655,6 +1670,7 @@ function renderCharacterGrid() {
 // ─────────────────────────────────────────────
 let charAvatarData = null; // base64 or null for current edit
 let pendingJaiTags = [];   // tags from J.AI import, stored until save
+let pendingCharNsfw = null; // true/false from an import, null when the form didn't set it
 let editingCharId  = null;
 
 function openCharModal(charId = null) {
@@ -1665,6 +1681,7 @@ function openCharModal(charId = null) {
   editingCharId  = charId;
   charAvatarData = null;
   pendingJaiTags = [];
+  pendingCharNsfw = null;
 
   if (charId) {
     const char = characters.find(c => c.id === charId);
@@ -1673,6 +1690,7 @@ function openCharModal(charId = null) {
     deleteBtn.style.display = '';
     document.getElementById('btn-back-char-modal').style.display = 'none';
     document.getElementById('char-name').value         = char.name;
+    setCharWritingMode(char.writingMode);
     document.getElementById('char-personality').value  = char.personality;
     document.getElementById('char-opening').value      = char.openingMessage || '';
     loadSpotifyField(char.spotifyUrl || '');
@@ -1682,6 +1700,7 @@ function openCharModal(charId = null) {
     deleteBtn.style.display = 'none';
     document.getElementById('btn-back-char-modal').style.display = '';
     document.getElementById('char-name').value         = '';
+    setCharWritingMode('sfw');
     document.getElementById('char-personality').value  = '';
     document.getElementById('char-opening').value      = '';
     loadSpotifyField('');
@@ -1718,6 +1737,7 @@ function saveCharDraft() {
       personality: document.getElementById('char-personality').value,
       opening:     document.getElementById('char-opening').value,
       spotify:     document.getElementById('char-spotify').value,
+      writingMode: selectedWritingMode(),
       avatar:      charAvatarData,
       tags:        pendingJaiTags,
     }));
@@ -1736,6 +1756,7 @@ function restoreCharDraft() {
     if (draft.personality != null) document.getElementById('char-personality').value = draft.personality;
     if (draft.opening     != null) document.getElementById('char-opening').value     = draft.opening;
     if (draft.spotify)     loadSpotifyField(draft.spotify);
+    if (draft.writingMode) setCharWritingMode(draft.writingMode);
     if (Array.isArray(draft.tags)) pendingJaiTags = draft.tags;
     if (draft.avatar)      {
       charAvatarData = draft.avatar;
@@ -1867,8 +1888,11 @@ async function saveCharacter() {
     openingMessage: openingMsg,
     spotifyUrl:     spotifyUrl || null,
     tags:           pendingJaiTags.length ? pendingJaiTags : existing?.tags,
+    writingMode:    selectedWritingMode(),
+    ...(pendingCharNsfw == null ? {} : { nsfw: pendingCharNsfw }),
   };
   pendingJaiTags = [];
+  pendingCharNsfw = null;
 
   await dbPut('characters', char);
 
@@ -2120,6 +2144,7 @@ async function openChat(charId, usePersona = true, { fromHistory = false } = {})
   scrollToBottom();
   document.getElementById('btn-back').focus({ preventScroll: true });
   setupMusicPlayer(char.spotifyUrl);
+  if (busyChat !== chat) void maybeUpdateStoryMemory(chat, char, usePersona, { initialOnly: true });
 }
 
 const MUSIC_HOSTS = {
@@ -2587,7 +2612,7 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
 
   let saving = false;
   try {
-    const messages = buildAPIMessages({ messages: historyMessages }, character, usePersona);
+    const messages = buildAPIMessages(chat, character, usePersona, historyMessages);
     const body = { model, temperature: temp, stream: true, messages };
     applyReasoning(body, provider, model, settings.thinkingEnabled ?? false);
     if (maxTokens) body.max_tokens = maxTokens;
@@ -2676,7 +2701,7 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
     const replaceHistory = historyMessages !== chat.messages;
     const reply = { role: 'assistant', content: accumulated, timestamp: Date.now() };
     saving = true;
-    await persistChatMessages(chat, [...historyMessages, reply]);
+    await persistChatMessages(chat, [...historyMessages, reply], storyMemoryPatch(chat, historyMessages));
 
     if (currentChat === chat) {
       const followOutput = isNearChatBottom(container);
@@ -2689,6 +2714,7 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
       }
       if (followOutput) scrollToBottom();
     }
+    void maybeUpdateStoryMemory(chat, character, usePersona);
     return true;
 
   } catch (err) {
@@ -2713,7 +2739,199 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
   }
 }
 
-function buildAPIMessages(chat, character, usePersona) {
+const DEFAULT_HISTORY_TOKENS = 56000;
+const GROQ_HISTORY_TOKENS = 2400;
+const MEMORY_CHUNK_MIN = 12;
+const MEMORY_CHUNK_MAX = 24;
+const MEMORY_MSG_CHARS = 500;
+const MEMORY_STORE_CHARS = 4500;
+const memoryJobs = new Set();
+
+const SFW_WRITING_CRAFT = [
+  'Writing craft:',
+  'Write laconic, active prose. Cut filler such as "began to", "started to", "seemed to", "appeared to", "managed to", and "the fact that". Prefer active voice. Skip purple prose and thesaurus words chosen only to sound fancy.',
+  'Refer to named characters by name or pronouns. Do not substitute epithets such as "the taller man" or "the dark-haired boy". Call eyes eyes, not orbs. Do not use cliché blush lines such as "beet red".',
+  'Show emotion through behavior, silence, and choices. Do not name that emotion in the same beat. Summarize mundane routines instead of padding them out.',
+  'Start a new paragraph for each speaker. Prefer "said" or an action tag over synonym tags. Keep tense consistent. Use short sentences for tension and longer ones for downtime. Break up walls of text. Never speak, act, think, or decide for the user\'s character.',
+  'Keep flaws, boundaries, and realistic friction. Do not make a character instantly worship or agree with someone unless the scene has earned it.',
+].join('\n');
+
+const NSFW_WRITING_CRAFT = [
+  'Intimate scenes, on top of that craft:',
+  'Ground the scene in why and how it is happening (tender, rough, desperate, forbidden, post-conflict) before mechanical action.',
+  'Pair a physical action with a specific sensory or emotional reaction. Do not list movements. Keep who leads, who hesitates, who gets flustered, and the real relationship between these characters.',
+  'Write dialogue the way these characters talk: simple tags, untagged quick exchanges, pauses, and subtext. Filter sensory detail through the character rather than generic flowery description.',
+  'Keep the boundaries and consent the scene has already established.',
+].join('\n');
+
+function estimateTokens(content) {
+  return Math.ceil(String(content || '').length / 4) + 4;
+}
+
+function readHistoryBudget() {
+  const raw = Number(document.getElementById('history-budget')?.value);
+  if (!Number.isFinite(raw)) return settings.historyTokenBudget || DEFAULT_HISTORY_TOKENS;
+  return Math.min(128000, Math.max(4000, Math.round(raw)));
+}
+
+function historyTokenLimit() {
+  if ((settings.provider || 'deepseek') === 'groq') return GROQ_HISTORY_TOKENS;
+  const configured = Number(settings.historyTokenBudget);
+  if (Number.isFinite(configured) && configured >= 4000) return Math.min(Math.round(configured), 128000);
+  return DEFAULT_HISTORY_TOKENS;
+}
+
+function selectedWritingMode(group = 'char-writing-mode') {
+  return document.querySelector(`input[name="${group}"]:checked`)?.value === 'nsfw' ? 'nsfw' : 'sfw';
+}
+
+function setCharWritingMode(mode) {
+  const value = mode === 'nsfw' ? 'nsfw' : 'sfw';
+  const input = document.querySelector(`input[name="char-writing-mode"][value="${value}"]`);
+  if (input) input.checked = true;
+}
+
+function effectiveWritingMode(character) {
+  return character?.writingMode === 'nsfw' ? 'nsfw' : 'sfw';
+}
+
+function writingCraftFor(character) {
+  return effectiveWritingMode(character) === 'nsfw' ? `${SFW_WRITING_CRAFT}\n\n${NSFW_WRITING_CRAFT}` : SFW_WRITING_CRAFT;
+}
+
+function storyMemoryPatch(chat, messages) {
+  const covered = chat.memoryThrough || 0;
+  if (!covered || !chat.storyMemory) return null;
+  const source = chat.messages || [];
+  const samePrefix = messages.length >= covered && messages.slice(0, covered).every((message, index) =>
+    message?.content === source[index]?.content && message?.role === source[index]?.role);
+  return samePrefix ? null : { storyMemory: '', memoryThrough: 0 };
+}
+
+function memoryCoversHistory(chat, historyMessages) {
+  const covered = chat?.memoryThrough || 0;
+  if (!covered || !chat?.storyMemory) return false;
+  if (covered > historyMessages.length) return false;
+  const source = chat.messages || [];
+  for (let i = 0; i < covered; i++) {
+    if (historyMessages[i]?.content !== source[i]?.content || historyMessages[i]?.role !== source[i]?.role) return false;
+  }
+  return true;
+}
+
+async function persistStoryMemory(chat, memoryThrough, storyMemory, anchorContent) {
+  let applied = false;
+  await dbWrite('chats', (tx) => {
+    const store = tx.objectStore('chats');
+    const request = store.get(chat.id);
+    request.onsuccess = () => {
+      const saved = request.result;
+      if (!saved) return;
+      const msgs = saved.messages || [];
+      if ((saved.memoryThrough || 0) > memoryThrough) return;
+      const anchor = msgs[memoryThrough - 1];
+      if (!anchor || anchor.content !== anchorContent) return;
+      store.put({ ...saved, storyMemory, memoryThrough });
+      applied = true;
+    };
+  });
+  if (applied && chat.messages?.[memoryThrough - 1]?.content === anchorContent && (chat.memoryThrough || 0) <= memoryThrough) {
+    chat.storyMemory = storyMemory;
+    chat.memoryThrough = memoryThrough;
+  }
+}
+
+async function requestStorySummary(prompt) {
+  const provider = settings.provider || 'deepseek';
+  const model = settings.model || getDefaultModel(provider);
+  const apiKey = settings.apiKey;
+  if (!apiKey) return '';
+  const info = reasoningInfo(provider, model);
+  const body = {
+    model,
+    temperature: 0.2,
+    stream: false,
+    max_tokens: info?.mandatory ? 1600 : (provider === 'groq' ? 700 : 900),
+    messages: [
+      { role: 'system', content: 'You condense roleplay transcripts into factual rolling story memory. Output only the updated memory, with no preamble.' },
+      { role: 'user', content: prompt },
+    ],
+  };
+  applyReasoning(body, provider, model, false);
+  const response = await fetch(getEndpoint(provider), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`,
+      'HTTP-Referer': window.location.href,
+      'X-Title': 'Roleplay Chat',
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(safeProviderErrorMessage(err?.error?.message || err?.message, apiKey) || `HTTP ${response.status}`);
+  }
+  const data = await response.json();
+  const visible = createVisibleStream();
+  const text = (visible.push(data.choices?.[0]?.message?.content || '') + visible.flush()).trim();
+  return text.replace(/^```(?:\w+)?\s*/i, '').replace(/\s*```$/, '').trim().slice(0, MEMORY_STORE_CHARS);
+}
+
+async function maybeUpdateStoryMemory(chat, character, usePersona, { initialOnly = false } = {}) {
+  if (!chat?.id || memoryJobs.has(chat.id) || !settings.apiKey) return;
+  if (initialOnly && chat.storyMemory) return;
+  const messages = chat.messages || [];
+  if (messages.length < MEMORY_CHUNK_MIN) return;
+  const persona = usePersona ? settings.persona : null;
+  const userName = persona?.name || 'User';
+  const resolveNames = text => fillPlaceholders(text, character, userName) || '';
+  const budget = Math.max(800, historyTokenLimit() - 1500);
+  let recentCount = 0;
+  let remaining = budget;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const cost = estimateTokens(resolveNames(messages[i].content));
+    if (recentCount && cost > remaining) break;
+    recentCount++;
+    remaining -= cost;
+  }
+  const rawStart = messages.length - recentCount;
+  const covered = chat.memoryThrough || 0;
+  if (rawStart - covered < MEMORY_CHUNK_MIN) return;
+  const end = Math.min(rawStart, covered + MEMORY_CHUNK_MAX);
+  if (end - covered < MEMORY_CHUNK_MIN) return;
+
+  memoryJobs.add(chat.id);
+  try {
+    const lines = messages.slice(covered, end).map(message => {
+      const speaker = message.role === 'assistant' ? (character?.name || 'Character') : userName;
+      const content = resolveNames(message.content).replace(/\s+/g, ' ').trim();
+      const clipped = content.length > MEMORY_MSG_CHARS ? content.slice(0, MEMORY_MSG_CHARS).trimEnd() + '…' : content;
+      return `${speaker}: ${clipped}`;
+    });
+    const previous = (chat.storyMemory || '').trim() || '(none)';
+    const prompt = [
+      'Update the rolling story memory. Keep still-true facts from the previous memory and fold in the newly dropped turns.',
+      'Include only key plot events, established facts, character relationships, promises and secrets, physical and location continuity, and the current scene state.',
+      'Drop greetings, filler, and repeated beats. Do not write dialogue and do not invent events. Plain prose, under 700 words.',
+      '',
+      'Previous memory:',
+      previous,
+      '',
+      'Newly dropped turns:',
+      lines.join('\n'),
+    ].join('\n');
+    const updated = await requestStorySummary(prompt);
+    if (!updated) return;
+    await persistStoryMemory(chat, end, updated, messages[end - 1].content);
+  } catch (err) {
+    console.warn('Story memory update skipped', err?.message || err);
+  } finally {
+    memoryJobs.delete(chat.id);
+  }
+}
+
+function buildAPIMessages(chat, character, usePersona, historyMessages = chat.messages) {
   const persona = usePersona ? settings.persona : null;
   const userName = persona?.name || 'User';
   const resolveNames = text => fillPlaceholders(text, character, userName) || '';
@@ -2722,6 +2940,7 @@ function buildAPIMessages(chat, character, usePersona) {
     'Respond to the user’s latest turn and carry forward established events, decisions, and unresolved goals. Let the character take initiative when it fits their motives and circumstances.',
     'Base the character’s reactions on what they could have observed, learned, or reasonably inferred. Private narration from the user can inform the writing without becoming character knowledge.',
     'Leave the user’s new dialogue, actions, thoughts, and decisions to them. Use concrete details and let the scene and character’s voice guide the pace and length of the reply.',
+    writingCraftFor(character),
     `Character card:\n${resolveNames(character.personality)}`,
   ].join('\n\n');
 
@@ -2734,11 +2953,8 @@ function buildAPIMessages(chat, character, usePersona) {
     systemContent += '\n\nTreat [OOC: ...] or (OOC: ...) at the start of a user message or on its own line as a writer’s note. Answer it directly starting with [OOC]: and pause the scene until the next in-character turn.';
   }
 
-  const all = chat.messages;
-  const limit = settings.provider === 'groq' ? 2400 : 12000;
-  // Allow for message framing and use the expanded text when estimating the input.
-  const estimateTokens = content => Math.ceil(content.length / 4) + 4;
-  const historyBudget = limit - estimateTokens(systemContent);
+  const all = historyMessages || [];
+  const limit = historyTokenLimit();
   const recentHistory = budget => {
     const recent = [];
     let remaining = budget;
@@ -2753,22 +2969,40 @@ function buildAPIMessages(chat, character, usePersona) {
     return recent.reverse();
   };
 
-  let recent = recentHistory(historyBudget);
+  let historyBudget = limit - estimateTokens(systemContent);
+  let recent = recentHistory(Math.max(historyBudget, 0));
   const omitted = all.length - recent.length;
-  if (omitted > 0 && historyBudget > 0) {
-    const heading = '\n\nEarlier scene context (some intervening turns were omitted):';
-    const excerpts = all.slice(0, Math.min(omitted, 2)).map(message => {
-      const content = resolveNames(message.content);
-      const excerpt = content.length > 720 ? content.slice(0, 720).trimEnd() + '…' : content;
-      const speaker = message.role === 'assistant' ? character.name : userName;
-      return `\n${speaker}: ${excerpt}`;
-    });
-    const earlier = heading + excerpts.join('');
+  if (omitted > 0 && historyBudget > 0 && recent.length) {
+    let earlier = '';
+    if (memoryCoversHistory(chat, all)) {
+      const memoryText = String(chat.storyMemory).trim().slice(0, MEMORY_STORE_CHARS);
+      const gap = omitted - (chat.memoryThrough || 0);
+      earlier = `\n\nRolling story memory (condensed from earlier turns; treat it as established continuity, not as new dialogue):\n${memoryText}`;
+      if (gap > 0) earlier += '\n\nA few turns between this memory and the recent messages are still being folded in.';
+    } else {
+      const heading = '\n\nEarlier scene context (some intervening turns were omitted):';
+      const excerpts = all.slice(0, Math.min(omitted, 2)).map(message => {
+        const content = resolveNames(message.content);
+        const excerpt = content.length > 720 ? content.slice(0, 720).trimEnd() + '…' : content;
+        const speaker = message.role === 'assistant' ? character.name : userName;
+        return `\n${speaker}: ${excerpt}`;
+      });
+      earlier = heading + excerpts.join('');
+    }
     const contextBudget = historyBudget - estimateTokens(earlier);
     const latestCost = estimateTokens(recent.at(-1).content);
     if (contextBudget >= latestCost) {
       systemContent += earlier;
       recent = recentHistory(contextBudget);
+      const covered = chat.memoryThrough || 0;
+      if (memoryCoversHistory(chat, all) && all.length - recent.length > covered && !earlier.includes('still being folded in')) {
+        const note = '\n\nA few turns between this memory and the recent messages are still being folded in.';
+        const notedBudget = contextBudget - estimateTokens(note);
+        if (notedBudget >= latestCost) {
+          systemContent += note;
+          recent = recentHistory(notedBudget);
+        }
+      }
     }
   }
 
@@ -2791,7 +3025,7 @@ async function saveChatHistory(chat, messages, { keepScroll = false } = {}) {
   busyChat = chat;
   updateChatControls();
   try {
-    await persistChatMessages(chat, messages);
+    await persistChatMessages(chat, messages, storyMemoryPatch(chat, messages));
     if (currentChat === chat) {
       const container = document.getElementById('messages-container');
       const scrollTop = container.scrollTop;
@@ -3199,7 +3433,7 @@ async function init() {
   });
 
   // Auto-save whenever any settings field changes
-  ['api-key', 'vision-key', 'persona-name', 'persona-desc', 'custom-model', 'hidden-sync-key', 'rosie-api-key', 'rosie-custom-model'].forEach(id => {
+  ['api-key', 'vision-key', 'persona-name', 'persona-desc', 'custom-model', 'hidden-sync-key', 'rosie-api-key', 'rosie-custom-model', 'history-budget'].forEach(id => {
     document.getElementById(id).addEventListener('input', scheduleAutoSave);
   });
   document.getElementById('model-select').addEventListener('change', scheduleAutoSave);
@@ -3736,6 +3970,8 @@ Return ONLY the JSON object, no markdown, no explanation.`;
     document.getElementById('review-name').value        = parsed.name        || '';
     document.getElementById('review-personality').value = parsed.personality  || '';
     document.getElementById('review-opening').value     = parsed.openingMessage || '';
+    const reviewSfw = document.querySelector('input[name="review-writing-mode"][value="sfw"]');
+    if (reviewSfw) reviewSfw.checked = true;
 
     closeImportDesc();
     rememberTrigger('import-review-backdrop');
@@ -3773,6 +4009,7 @@ async function applyImportReview() {
     avatar:         null,
     personality,
     openingMessage: openingMsg,
+    writingMode:    selectedWritingMode('review-writing-mode'),
   };
 
   await dbPut('characters', char);
@@ -3951,7 +4188,7 @@ function rosieRequestBody(config) {
       ...rosieHistory,
     ],
   };
-  // Opus always reasons. Ask for the low effort and leave the trace out of the reply.
+  // GLM always reasons. Ask for the low effort and leave the trace out of the reply.
   if (config.provider === 'openrouter' && config.model === ROSIE_MODEL) {
     body.reasoning = { effort: 'low', exclude: true };
   } else if (config.provider === 'deepseek') {
@@ -4163,13 +4400,7 @@ async function showVibePicker() {
     return;
   }
 
-  // Reset to question state
-  document.getElementById('vibe-question').style.display  = '';
-  document.getElementById('vibe-response').style.display  = 'none';
-  rememberTrigger('vibe-modal-backdrop');
-  document.getElementById('vibe-modal-backdrop').classList.add('open');
-  syncPageInert();
-  document.getElementById('vibe-fluff').focus({ preventScroll: true });
+  await saveCharacter();
 }
 
 async function handleVibePick(type) {
@@ -5297,6 +5528,17 @@ async function importChubChar(fullPath, name, btn) {
 
     closeBrowse();
     openCharModal();
+    const importedTags = [];
+    for (const source of [node.topics, node.tags, cardData?.tags]) {
+      if (!Array.isArray(source)) continue;
+      for (const tag of source) {
+        if (typeof tag === 'string') importedTags.push(tag);
+        else if (tag && typeof tag === 'object' && (tag.slug || tag.name)) importedTags.push(String(tag.slug || tag.name));
+      }
+    }
+    pendingJaiTags = importedTags;
+    pendingCharNsfw = [node.nsfw, cardData?.nsfw].some(value => value === true || value === 'true' || value === 1);
+    setCharWritingMode(pendingCharNsfw ? 'nsfw' : 'sfw');
     document.getElementById('char-name').value        = charName;
     document.getElementById('char-personality').value = personality;
     const openingField  = document.getElementById('char-opening');
@@ -5362,6 +5604,8 @@ async function importJaiChar(_id, name, avatarUrl, description, btn) {
     closeBrowse();
     openCharModal();
     pendingJaiTags = jaiTags; // after openCharModal(), which clears it
+    pendingCharNsfw = jaiTags.some(tag => /\b(nsfw|smut|explicit|erotica|lemon|nsfl)\b/i.test(tag));
+    setCharWritingMode(pendingCharNsfw ? 'nsfw' : 'sfw');
     document.getElementById('char-name').value        = name || '';
     document.getElementById('char-personality').value = personality;
     document.getElementById('char-opening').value     = opening;

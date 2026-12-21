@@ -985,11 +985,37 @@ button.char-row-name {
 .composer-tools {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
   position: relative;
   z-index: 5;
   margin: 0 4px 8px;
 }
-.composer-tools:has(#btn-chat-thinking[hidden]) { display: none; }
+.composer-tools:not(:has(button:not([hidden]))) { display: none; }
+.writing-mode-choice { display: flex; gap: 8px; }
+.writing-mode-option {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: 0;
+  border: 1.5px solid rgba(180,160,220,0.45);
+  border-radius: var(--radius-full);
+  font-weight: 600;
+  cursor: pointer;
+}
+.writing-mode-option input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.writing-mode-option:has(input:checked) {
+  border-color: var(--accent);
+  background: rgba(255, 120, 170, 0.12);
+}
 .thinking-pill {
   display: inline-flex;
   align-items: center;
