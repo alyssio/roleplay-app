@@ -23,7 +23,7 @@
   const words = 'amber river lantern winter copper hollow silver garden whisper shoulder window morning kettle velvet corner thunder'.split(' ');
   let n = 1; const rnd = m => (n = (n * 1103515245 + 12345) % 2147483648) % m;
   const huge = Array.from({ length: 3201 }, (_, i) => [i % 2 ? 'user' : 'assistant', Array.from({ length: i % 2 ? 2 : 6 }, () => 'He ' + Array.from({ length: 9 }, () => words[rnd(16)]).join(' ') + '.').join(' ')]);
-  const char = { id: 'preview-kael', name: 'Kael', personality: 'A quiet guard.', openingMessage: 'Hi.', createdAt: 1 };
+  const char = { id: 'preview-' + scene, name: 'Kael', personality: 'A quiet guard.', openingMessage: 'Hi.', createdAt: 1 };
   await dbPut('characters', char);
   await dbPut('chats', { id: char.id, messages: mk(scene.startsWith('long') ? long : scene === 'huge' ? huge : short) });
   await loadCharacters();
@@ -37,6 +37,7 @@
   applyChatBg();
   const t0 = performance.now();
   await openChat(char.id);
+  document.activeElement.blur();
   await sleep(400);
   say('opened in ' + Math.round(performance.now() - t0 - 400) + ' ms, sky=' + document.getElementById('chat-screen').classList.contains('has-sky') + ', live=' + document.getElementById('chat-sky').classList.contains('sky-live') + ', width=' + innerWidth);
   if (scene === 'longtop') document.getElementById('messages-container').scrollTop = 0;
