@@ -1195,6 +1195,7 @@ async function myGpuTarget(code) {
 let myGpuControlKeyCache = { code: '', key: null };
 let myGpuPollTimer = null;
 let myGpuBusy = false;
+let myGpuStopProblem = ''; // a failed Stop: stays in Settings until Vast.ai says the GPU is off
 
 async function myGpuControlKey(code) {
   if (myGpuControlKeyCache.code === code && myGpuControlKeyCache.key) return myGpuControlKeyCache.key;
@@ -1229,7 +1230,9 @@ async function myGpuControl(action, extra = {}) {
       cache: 'no-store',
     });
   } catch {
-    throw friendlyFailure('Network error. Try again.');
+    const error = friendlyFailure('Network error. Try again.');
+    error.noAnswer = true;
+    throw error;
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw friendlyFailure(data.error || `The Worker answered HTTP ${response.status}.`);
@@ -1238,14 +1241,33 @@ async function myGpuControl(action, extra = {}) {
 
 const myGpuPrice = dph => `$${Number(dph || 0).toFixed(2)}/hour`;
 
+// " On for 1 h 12 min, about $0.37 so far." from Vast.ai's start time and price.
+function myGpuRunText(status) {
+  const since = Number(status.since);
+  const seconds = Date.now() / 1000 - since;
+  if (!since || !(seconds >= 0)) return '';
+  const minutes = Math.floor(seconds / 60);
+  const time = minutes < 1 ? 'less than a minute'
+    : [minutes >= 60 ? `${Math.floor(minutes / 60)} h` : '', minutes % 60 ? `${minutes % 60} min` : ''].filter(Boolean).join(' ');
+  const cost = Number(status.dph) > 0 ? `, about $${(seconds / 3600 * status.dph).toFixed(2)} so far` : '';
+  return ` On for ${time}${cost}.`;
+}
+
+function setMyGpuWarning(text) {
+  const el = document.getElementById('mygpu-warning');
+  if (!el) return;
+  if (el.textContent !== text) el.textContent = text;
+  el.hidden = !text;
+}
+
 function renderMyGpuStatus(status) {
   const el = document.getElementById('mygpu-status');
   const start = document.getElementById('btn-mygpu-start');
   const stop = document.getElementById('btn-mygpu-stop');
   if (!el) return;
   const state = status?.state || 'off';
-  if (state === 'ready') el.textContent = `Ready: ${status.gpu} at ${myGpuPrice(status.dph)}. It stops by itself after 20 minutes without chats.`;
-  else if (state === 'starting') el.textContent = `Starting: ${status.gpu || 'GPU'} at ${myGpuPrice(status.dph)}${status.detail ? ` (${status.detail})` : ''}. This takes about 5 to 10 minutes.`;
+  if (state === 'ready') el.textContent = `Ready: ${status.gpu} at ${myGpuPrice(status.dph)}.${myGpuRunText(status)} It stops by itself after 20 minutes without chats.`;
+  else if (state === 'starting') el.textContent = `Starting: ${status.gpu || 'GPU'} at ${myGpuPrice(status.dph)}${status.detail ? ` (${status.detail})` : ''}.${myGpuRunText(status)} This takes about 5 to 10 minutes.`;
   else if (state === 'stopping') el.textContent = 'Stopping…';
   else el.textContent = 'Off.';
   if (start) start.disabled = myGpuBusy || state !== 'off';
@@ -1267,6 +1289,9 @@ async function refreshMyGpuStatus() {
   if (!myGpuPanelVisible() || myGpuBusy) return;
   try {
     const status = await myGpuControl('status');
+    if (myGpuBusy) return; // Start or Stop was pressed meanwhile
+    if ((status.state || 'off') === 'off') myGpuStopProblem = '';
+    setMyGpuWarning(myGpuStopProblem);
     renderMyGpuStatus(status);
     scheduleMyGpuPoll(status.state);
   } catch (err) {
@@ -1307,23 +1332,62 @@ async function startMyGpu() {
   }
 }
 
+// Does the GPU itself still answer? One that was just stopped can take a few
+// seconds to go quiet, so ask up to three times. Listing models costs nothing.
+const MY_GPU_STOP_CHECK_MS = 4000;
+async function myGpuStillAnswers(target) {
+  for (let i = 0; i < 3; i++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(target.endpoint.replace(/chat\/completions$/, 'models'), {
+        headers: { 'Authorization': `Bearer ${target.apiKey}` },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!response.ok) return false;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (i < 2) await wait(MY_GPU_STOP_CHECK_MS);
+  }
+  return true;
+}
+
 async function stopMyGpu() {
   if (myGpuBusy) return;
   myGpuBusy = true;
   const el = document.getElementById('mygpu-status');
+  const stop = document.getElementById('btn-mygpu-stop');
   el.textContent = 'Stopping…';
+  if (stop) stop.disabled = true;
+  setMyGpuWarning('');
+  let problem = '';
   try {
+    // Read the address first: the Worker forgets it on Stop.
+    const target = await myGpuTarget(myGpuPairingCode()).catch(() => null);
     const result = await myGpuControl('stop');
-    renderMyGpuStatus(result);
-    el.textContent = result.gone
-      ? 'Stopped. Vast.ai confirms the GPU is gone; nothing is charging.'
-      : 'Stop sent, but Vast.ai still lists the GPU. Press Stop again in a moment.';
+    if (!result.gone) problem = 'Vast.ai still lists the GPU.';
+    else if (target && await myGpuStillAnswers(target)) problem = 'Vast.ai says it is gone, but the GPU still answers.';
+    if (!problem) {
+      renderMyGpuStatus(result);
+      el.textContent = result.stopped === 0
+        ? 'Off. Vast.ai lists no GPU of yours.'
+        : 'Stopped. Vast.ai confirms the GPU is gone; nothing is charging.';
+    }
   } catch (err) {
-    el.textContent = err.message;
+    problem = err.noAnswer ? 'The Stop request did not get through to your Worker.' : err.message;
   } finally {
     myGpuBusy = false;
-    const stop = document.getElementById('btn-mygpu-stop');
-    if (stop && !el.textContent.startsWith('Stopped')) stop.disabled = false;
+    myGpuStopProblem = problem && `STOP DID NOT WORK. Your GPU may still be on and charging you. ${problem} Press Stop again. If it fails again, stop it from your PC or destroy it on vast.ai.`;
+    setMyGpuWarning(myGpuStopProblem);
+    if (problem) {
+      el.textContent = 'Not stopped.';
+      toast('Stop did not work. Your GPU may still be charging you.', 'error', 10000);
+    }
+    if (stop) stop.disabled = !problem;
     scheduleMyGpuPoll('stopping');
   }
 }

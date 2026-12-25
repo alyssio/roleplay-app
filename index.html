@@ -34,7 +34,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=55" />
+  <link rel="stylesheet" href="style.css?v=56" />
   <noscript>
     <style>
       #world-intro { display: none !important; }
@@ -309,6 +309,7 @@
         <div class="form-group" id="mygpu-control" hidden>
           <span class="mygpu-title">Your GPU</span>
           <p class="field-hint" id="mygpu-status" role="status" aria-live="polite">Checking…</p>
+          <p class="mygpu-warning" id="mygpu-warning" role="alert" hidden></p>
           <div class="mygpu-buttons">
             <button type="button" class="btn-primary" id="btn-mygpu-start">Start</button>
             <button type="button" class="btn-secondary" id="btn-mygpu-stop">Stop</button>
@@ -842,7 +843,7 @@
       });
     })();
   </script>
-  <script src="script.js?v=121"></script>
+  <script src="script.js?v=122"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});

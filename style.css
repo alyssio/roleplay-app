@@ -1385,6 +1385,16 @@ label {
 
 /* My GPU: Start / Stop and status (Settings, provider "My GPU") */
 .mygpu-title { font-size: 13px; font-weight: 500; color: var(--text-secondary); }
+.mygpu-warning {
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-md);
+  background: rgba(239, 68, 68, 0.14);
+  color: #ffb4b4;
+  font-size: 13px;
+  font-weight: 600;
+}
+.mygpu-warning[hidden] { display: none; }
 .mygpu-buttons { display: flex; gap: 8px; }
 .mygpu-buttons button { min-height: 44px; flex: 1; justify-content: center; }
 .mygpu-buttons button:disabled { opacity: 0.5; cursor: default; }
