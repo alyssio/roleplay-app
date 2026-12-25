@@ -1,0 +1,10 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Phone preview</title>
+<style>body{margin:0;background:#000;display:flex;flex-wrap:wrap;gap:16px;padding:8px;font:12px sans-serif;color:#ccc}
+.p{overflow:hidden;border-radius:28px;outline:1px solid #333}iframe{border:0;transform-origin:0 0;display:block}pre{width:100%;margin:0;white-space:pre-wrap}</style>
+<body><script>
+const q=new URLSearchParams(location.search),s=+(q.get('scale')||1),w=+(q.get('w')||390),h=+(q.get('h')||844);
+for(const x of (q.get('scenes')||'short,long').split(',')){const d=document.createElement('div');d.className='p';d.style.cssText=`width:${w*s}px;height:${h*s}px`;
+const f=document.createElement('iframe');f.width=w;f.height=h;f.style.transform=`scale(${s})`;f.title=x;f.src='app.html?scene='+x;d.append(f);document.body.append(d)}
+const log=document.createElement('pre');log.id='log';if(!q.has('quiet'))document.body.append(log);
+addEventListener('message',e=>{if(e.data&&e.data.scene)log.textContent+=e.data.scene+': '+e.data.t+'\n'});
+</script>
