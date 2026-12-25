@@ -874,6 +874,8 @@ const PROVIDERS = {
   deepseek:   { label: 'DeepSeek API Key', placeholder: 'sk-…',     endpoint: 'https://api.deepseek.com/v1/chat/completions' },
   openrouter: { label: 'OpenRouter API Key', placeholder: 'sk-or-…', endpoint: 'https://openrouter.ai/api/v1/chat/completions' },
   zai:        { label: 'Z.ai API Key', placeholder: 'Z.ai key', endpoint: 'https://api.z.ai/api/paas/v4/chat/completions' },
+  // NVIDIA sends no CORS headers, so getEndpoint() routes this one through the Worker.
+  nvidia:     { label: 'NVIDIA API Key', placeholder: 'nvapi-…', endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions', viaWorker: true },
 };
 
 // Ids checked against each provider's docs / model list on 16 Dec 2026.
@@ -889,6 +891,7 @@ const PROVIDER_MODELS = {
     'moonshotai/kimi-k3.1-pro',
   ],
   zai: ['glm-5.3', 'glm-5.3-flash', 'glm-5.4'],
+  nvidia: ['moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3-flash'],
 };
 
 // Previously offered ids that the provider no longer serves. A saved pick
@@ -896,6 +899,7 @@ const PROVIDER_MODELS = {
 // else missing from the dropdown is a custom id and is left alone.
 const RETIRED_MODELS = {
   deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  nvidia: ['deepseek-ai/deepseek-v4.1-flash'], // NVIDIA ended it on 16 Nov 2026
   google: ['gemini-2.0-flash', 'gemini-2.0-flash-lite'],
   groq: [],
   openrouter: [
@@ -929,6 +933,11 @@ function reasoningInfo(provider, model) {
   if (provider === 'deepseek') return { kind: 'deepseek', canDisable: true };
   if (provider === 'zai') return { kind: 'zai', mandatory: true, onEffort: 'low' };
   if (provider === 'openrouter') return OPENROUTER_REASONING[model] || null;
+  if (provider === 'nvidia') {
+    if (PROVIDER_MODELS.nvidia.includes(model)) return { kind: 'nvidia', mandatory: true, onEffort: 'low' };
+    // Custom ids from other makers may reject the thinking switch, so only DeepSeek gets it.
+    return /^deepseek-ai\//i.test(model || '') ? { kind: 'nvidia', canDisable: true } : null;
+  }
   return null;
 }
 
@@ -995,6 +1004,12 @@ function createVisibleStream() {
 
 function applyReasoning(body, provider, model, enabled) {
   const info = reasoningInfo(provider, model);
+  if (provider === 'nvidia') {
+    // NVIDIA cuts some models off at 1,024 tokens, thinking included, unless told otherwise.
+    body.max_tokens ??= info ? 16384 : 4096;
+    // Its Kimi endpoint takes no temperature and refuses fields it does not list.
+    if (model === 'moonshotai/kimi-k3.1-pro') delete body.temperature;
+  }
   if (!info) return;
   if (provider === 'zai') {
     body.thinking = { type: 'enabled' };
@@ -1005,6 +1020,15 @@ function applyReasoning(body, provider, model, enabled) {
     const on = !!enabled;
     body.thinking = { type: on ? 'enabled' : 'disabled' };
     if (on) body.reasoning_effort = 'high';
+    return;
+  }
+  if (provider === 'nvidia' && info.mandatory) {
+    body.reasoning_effort = info.onEffort;
+    return;
+  }
+  if (provider === 'nvidia') {
+    // Same choices as DeepSeek direct, in the format NVIDIA's servers read.
+    body.chat_template_kwargs = enabled ? { thinking: true, reasoning_effort: 'high' } : { thinking: false };
     return;
   }
   if (info.mandatory) {
@@ -1038,8 +1062,19 @@ const MODEL_LABELS = {
   'moonshotai/kimi-k3.1-pro':            'Kimi K3.1 Pro — premium, expensive',
 };
 
+// Kimi's usual label talks about OpenRouter pricing, so NVIDIA gets its own.
+const NVIDIA_MODEL_LABELS = {
+  'moonshotai/kimi-k3.1-pro': 'Kimi K3.1 Pro — strongest (recommended)',
+  'z-ai/glm-5.3-flash':       'GLM 5.3 Flash — lighter, faster',
+};
+
+function modelLabel(model, provider) {
+  return (provider === 'nvidia' && NVIDIA_MODEL_LABELS[model]) || MODEL_LABELS[model] || model;
+}
+
 function getEndpoint(provider = settings.provider || 'deepseek') {
-  return PROVIDERS[provider]?.endpoint || PROVIDERS.deepseek.endpoint;
+  const cfg = PROVIDERS[provider] || PROVIDERS.deepseek;
+  return cfg.viaWorker ? `${WORKER_BASE}?url=${encodeURIComponent(cfg.endpoint)}` : cfg.endpoint;
 }
 
 let warmedAPIOrigin = null;
@@ -1063,7 +1098,7 @@ function updateProviderUI(provider) {
   const current     = modelSelect.value;
 
   // Rebuild model options for this provider
-  modelSelect.innerHTML = models.map(m => `<option value="${m}">${MODEL_LABELS[m] || m}</option>`).join('')
+  modelSelect.innerHTML = models.map(m => `<option value="${m}">${modelLabel(m, provider)}</option>`).join('')
     + `<option value="custom">Custom…</option>`;
 
   // Restore selection if still valid
@@ -1073,10 +1108,10 @@ function updateProviderUI(provider) {
   document.getElementById('api-key').placeholder       = cfg.placeholder;
   syncThinkingControl();
 
-  // Vision key only needed on DeepSeek (no vision); Google/OpenRouter chat
+  // Vision key only needed on DeepSeek, direct or on NVIDIA; Google/OpenRouter chat
   // keys already power the avatar filter, so hide it for them.
   const visionGroup = document.getElementById('vision-key-group');
-  if (visionGroup) visionGroup.style.display = (provider === 'deepseek') ? '' : 'none';
+  if (visionGroup) visionGroup.style.display = ['deepseek', 'nvidia'].includes(provider) ? '' : 'none';
 }
 
 function selectedChatModel() {
@@ -1194,7 +1229,8 @@ function getRosieConfig(source = settings) {
   if (!apiKey) {
     if (provider === 'openrouter') apiKey = savedOpenRouterKey(source);
     else if (provider === chatProvider) apiKey = chatKey;
-    else apiKey = (source.apiKeys?.[provider] || '').trim() || chatKey;
+    // Another provider's key must never travel through the Worker to NVIDIA.
+    else apiKey = (source.apiKeys?.[provider] || '').trim() || (provider === 'nvidia' ? '' : chatKey);
   }
   return { provider, model, apiKey, endpoint: getEndpoint(provider) };
 }
@@ -1231,7 +1267,7 @@ function updateRosieModelOptions() {
   const models = provider ? (PROVIDER_MODELS[provider] || []) : [];
   const recommended = provider === 'openrouter' ? 'Recommended — GLM 5.3' : 'Recommended';
   select.innerHTML = `<option value="">${escapeHtml(recommended)}</option>`
-    + models.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(MODEL_LABELS[m] || m)}</option>`).join('')
+    + models.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(modelLabel(m, provider))}</option>`).join('')
     + (provider ? '<option value="custom">Custom…</option>' : '');
   if ([...select.options].some(option => option.value === current)) select.value = current;
   else select.value = '';
@@ -2637,7 +2673,7 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
       }), deadline.aborted]);
       if (!response.ok) {
         const err = await Promise.race([response.json().catch(() => ({})), deadline.aborted]);
-        const providerMessage = safeProviderErrorMessage(err?.error?.message || err?.message, apiKey);
+        const providerMessage = safeProviderErrorMessage(err?.error?.message || err?.message || err?.detail, apiKey);
         const msg = response.status === 429
           ? 'Rate limited. Wait a moment and try again.'
           : `HTTP ${response.status}${providerMessage ? ` — ${providerMessage}` : ''}`;
@@ -2870,7 +2906,7 @@ async function requestStorySummary(prompt) {
   });
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(safeProviderErrorMessage(err?.error?.message || err?.message, apiKey) || `HTTP ${response.status}`);
+    throw new Error(safeProviderErrorMessage(err?.error?.message || err?.message || err?.detail, apiKey) || `HTTP ${response.status}`);
   }
   const data = await response.json();
   const visible = createVisibleStream();
@@ -4095,7 +4131,7 @@ function updateRosieSubtitle() {
   const el = document.getElementById('rosie-subtitle');
   if (!el) return;
   const cfg = getRosieConfig();
-  const label = (MODEL_LABELS[cfg.model] || cfg.model || '').split('—')[0].trim();
+  const label = (modelLabel(cfg.model, cfg.provider) || '').split('—')[0].trim();
   el.textContent = label ? `your RP helper · ${label}` : 'your RP helper';
 }
 
@@ -4213,7 +4249,7 @@ async function streamRosieReply(config, bubble, cursor) {
 
   if (!response.ok) {
     const errBody = await response.json().catch(() => ({}));
-    const msg = safeProviderErrorMessage(errBody?.error?.message || errBody?.message, config.apiKey) || `HTTP ${response.status}`;
+    const msg = safeProviderErrorMessage(errBody?.error?.message || errBody?.message || errBody?.detail, config.apiKey) || `HTTP ${response.status}`;
     const error = new Error(response.status === 401
       ? 'API key rejected — open Settings and check your key is saved correctly.'
       : msg);
@@ -4277,7 +4313,7 @@ async function sendRosieMessage() {
   if (freshSettings) settings = freshSettings;
   const primary = getRosieConfig();
   const typedKey = document.getElementById('rosie-api-key')?.value.trim()
-    || document.getElementById('api-key')?.value.trim()
+    || (primary.provider === 'nvidia' && settings.provider !== 'nvidia' ? '' : document.getElementById('api-key')?.value.trim())
     || '';
   if (!primary.apiKey && typedKey) primary.apiKey = typedKey;
 
@@ -4314,7 +4350,7 @@ async function sendRosieMessage() {
         bubble.textContent = accumulated;
         rosieHistory.push({ role: 'assistant', content: accumulated });
         if (i > 0) {
-          const label = (MODEL_LABELS[config.model] || config.model).split('—')[0].trim();
+          const label = modelLabel(config.model, config.provider).split('—')[0].trim();
           toast(`That model isn’t available, so Rosie used ${label}.`, '', 5000);
         }
         lastError = null;
