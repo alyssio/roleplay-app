@@ -852,6 +852,7 @@ function openSettings() {
   settingsTrigger = document.activeElement;
   populateSettingsForm();
   panel.classList.add('open');
+  syncMyGpuControl(document.getElementById('provider-select').value);
   document.getElementById('settings-overlay').classList.add('visible');
   syncPageInert();
   document.getElementById('btn-close-settings').focus({ preventScroll: true });
@@ -862,6 +863,8 @@ function closeSettings() {
   if (!panel.classList.contains('open')) return;
   if (autoSaveTimer !== null) void saveSettings({ silent: true });
   panel.classList.remove('open');
+  clearTimeout(myGpuPollTimer);
+  myGpuPollTimer = null;
   document.getElementById('settings-overlay').classList.remove('visible');
   syncPageInert();
   settingsTrigger?.focus({ preventScroll: true });
@@ -1153,6 +1156,146 @@ async function myGpuTarget(code) {
   return { endpoint: `${url.origin}/v1/chat/completions`, apiKey: info.key, myGpu: true };
 }
 
+// ── My GPU: Start / Stop from the site ──────────────────────────────────
+// Every request to the Worker's ?gpu=control is signed (HMAC-SHA256, key
+// derived from the pairing code) and carries a fresh time and nonce, so it
+// cannot be reused. The Worker rents/stops through Vast with its own keys.
+let myGpuControlKeyCache = { code: '', key: null };
+let myGpuPollTimer = null;
+let myGpuBusy = false;
+
+async function myGpuControlKey(code) {
+  if (myGpuControlKeyCache.code === code && myGpuControlKeyCache.key) return myGpuControlKeyCache.key;
+  const enc = new TextEncoder();
+  const ikm = await crypto.subtle.importKey('raw', base64UrlBytes(code.slice(5)), 'HKDF', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: enc.encode(MY_GPU_SALT), info: enc.encode('control') },
+    ikm, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign'],
+  );
+  myGpuControlKeyCache = { code, key };
+  return key;
+}
+
+function myGpuPairingCode() {
+  const field = document.getElementById('api-key');
+  if (document.getElementById('provider-select')?.value === 'mygpu' && field?.value.trim()) return field.value.trim();
+  return String(settings.apiKeys?.mygpu || (settings.provider === 'mygpu' ? settings.apiKey : '') || '').trim();
+}
+
+async function myGpuControl(action, extra = {}) {
+  const code = myGpuPairingCode();
+  if (!MY_GPU_CODE.test(code)) throw friendlyFailure('Enter your pairing code above first.');
+  const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const body = JSON.stringify({ action, ts: Math.floor(Date.now() / 1000), nonce, ...extra });
+  const sig = await crypto.subtle.sign('HMAC', await myGpuControlKey(code), new TextEncoder().encode(body));
+  let response;
+  try {
+    response = await fetch(`${WORKER_BASE}?gpu=control`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-GPU-Sig': [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('') },
+      body,
+      cache: 'no-store',
+    });
+  } catch {
+    throw friendlyFailure('Network error. Try again.');
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw friendlyFailure(data.error || `The Worker answered HTTP ${response.status}.`);
+  return data;
+}
+
+const myGpuPrice = dph => `$${Number(dph || 0).toFixed(2)}/hour`;
+
+function renderMyGpuStatus(status) {
+  const el = document.getElementById('mygpu-status');
+  const start = document.getElementById('btn-mygpu-start');
+  const stop = document.getElementById('btn-mygpu-stop');
+  if (!el) return;
+  const state = status?.state || 'off';
+  if (state === 'ready') el.textContent = `Ready: ${status.gpu} at ${myGpuPrice(status.dph)}. It stops by itself after 20 minutes without chats.`;
+  else if (state === 'starting') el.textContent = `Starting: ${status.gpu || 'GPU'} at ${myGpuPrice(status.dph)}${status.detail ? ` (${status.detail})` : ''}. This takes about 5 to 10 minutes.`;
+  else if (state === 'stopping') el.textContent = 'Stopping…';
+  else el.textContent = 'Off.';
+  if (start) start.disabled = myGpuBusy || state !== 'off';
+  if (stop) stop.disabled = myGpuBusy || state === 'off';
+}
+
+function myGpuPanelVisible() {
+  return document.getElementById('settings-panel')?.classList.contains('open')
+    && document.getElementById('provider-select')?.value === 'mygpu';
+}
+
+function scheduleMyGpuPoll(state) {
+  clearTimeout(myGpuPollTimer);
+  myGpuPollTimer = null;
+  if (myGpuPanelVisible()) myGpuPollTimer = setTimeout(refreshMyGpuStatus, state === 'starting' || state === 'stopping' ? 10000 : 30000);
+}
+
+async function refreshMyGpuStatus() {
+  if (!myGpuPanelVisible() || myGpuBusy) return;
+  try {
+    const status = await myGpuControl('status');
+    renderMyGpuStatus(status);
+    scheduleMyGpuPoll(status.state);
+  } catch (err) {
+    const el = document.getElementById('mygpu-status');
+    if (el) el.textContent = err.message;
+    scheduleMyGpuPoll('off');
+  }
+}
+
+function syncMyGpuControl(provider) {
+  const group = document.getElementById('mygpu-control');
+  if (!group) return;
+  group.hidden = provider !== 'mygpu';
+  if (group.hidden) { clearTimeout(myGpuPollTimer); myGpuPollTimer = null; return; }
+  document.getElementById('mygpu-status').textContent = 'Checking…';
+  void refreshMyGpuStatus();
+}
+
+async function startMyGpu() {
+  if (myGpuBusy) return;
+  myGpuBusy = true;
+  const el = document.getElementById('mygpu-status');
+  renderMyGpuStatus({ state: 'off' });
+  el.textContent = 'Checking the price…';
+  try {
+    const quote = await myGpuControl('quote');
+    const ok = await confirm(`Rent ${quote.gpu}${quote.where ? ` (${quote.where})` : ''} at ${myGpuPrice(quote.dph)}? `
+      + `Starting costs about $${Number(quote.fee || 0).toFixed(2)} more. It stops by itself after ${quote.idleMinutes} minutes without chats, `
+      + `at most ${quote.maxHours} hours. Your Vast balance: $${Number(quote.credit || 0).toFixed(2)}.`);
+    if (!ok) { el.textContent = 'Not started.'; return; }
+    el.textContent = 'Renting…';
+    renderMyGpuStatus(await myGpuControl('start', { offerId: quote.offerId, maxDph: quote.dph }));
+  } catch (err) {
+    el.textContent = err.message;
+  } finally {
+    myGpuBusy = false;
+    setTimeout(refreshMyGpuStatus, 3000);
+  }
+}
+
+async function stopMyGpu() {
+  if (myGpuBusy) return;
+  myGpuBusy = true;
+  const el = document.getElementById('mygpu-status');
+  el.textContent = 'Stopping…';
+  try {
+    const result = await myGpuControl('stop');
+    renderMyGpuStatus(result);
+    el.textContent = result.gone
+      ? 'Stopped. Vast.ai confirms the GPU is gone; nothing is charging.'
+      : 'Stop sent, but Vast.ai still lists the GPU. Press Stop again in a moment.';
+  } catch (err) {
+    el.textContent = err.message;
+  } finally {
+    myGpuBusy = false;
+    const stop = document.getElementById('btn-mygpu-stop');
+    if (stop && !el.textContent.startsWith('Stopped')) stop.disabled = false;
+    scheduleMyGpuPoll('stopping');
+  }
+}
+
 // Where a chat request goes. Every provider but My GPU is unchanged.
 async function chatTarget(provider, apiKey) {
   if (PROVIDERS[provider]?.myGpu) return myGpuTarget(apiKey);
@@ -1208,6 +1351,7 @@ function updateProviderUI(provider) {
   // keys already power the avatar filter, so hide it for them.
   const visionGroup = document.getElementById('vision-key-group');
   if (visionGroup) visionGroup.style.display = ['deepseek', 'nvidia'].includes(provider) ? '' : 'none';
+  syncMyGpuControl(provider);
 }
 
 function selectedChatModel() {
@@ -3593,6 +3737,8 @@ async function init() {
     document.getElementById('temp-display').textContent = parseFloat(e.target.value).toFixed(2);
   });
 
+  document.getElementById('btn-mygpu-start').addEventListener('click', () => void startMyGpu());
+  document.getElementById('btn-mygpu-stop').addEventListener('click', () => void stopMyGpu());
   document.getElementById('provider-select').addEventListener('change', (e) => {
     const newProvider = e.target.value;
     // Stash the key currently in the box under the OLD provider, then load

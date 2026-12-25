@@ -1293,6 +1293,12 @@ label {
 
 .required { color: var(--accent); }
 
+/* My GPU: Start / Stop and status (Settings, provider "My GPU") */
+.mygpu-title { font-size: 13px; font-weight: 500; color: var(--text-secondary); }
+.mygpu-buttons { display: flex; gap: 8px; }
+.mygpu-buttons button { min-height: 44px; flex: 1; justify-content: center; }
+.mygpu-buttons button:disabled { opacity: 0.5; cursor: default; }
+
 input[type="text"],
 input[type="password"],
 select,
