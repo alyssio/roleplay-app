@@ -9,6 +9,11 @@ window.fetch = async (url, init = {}) => {
   const body = JSON.parse(init.body);
   fakeRequests.push(body);
   if (window.fakeError) { const e = window.fakeError; return new Response(JSON.stringify(e.body), { status: e.status }); }
+  if (/^\[Check of your last reply/.test(body.messages.at(-1).content)) {
+    const n = body.messages.at(-1).content.split('\n').filter(l => /^\d+\. /.test(l)).filter(l => /You smirk/.test(l)).map(l => parseInt(l));
+    await new Promise(r => setTimeout(r, window.checkDelay || 60));
+    return new Response(JSON.stringify({ choices: [{ message: { content: n.join(', ') || '0' } }] }));
+  }
   if (!body.stream) return new Response(JSON.stringify({ choices: [{ message: { content: 'They met at the harbor and trust each other.' } }] }));
   const words = window.fakeReply.split(/(?<= )/);
   return new Response(new ReadableStream({

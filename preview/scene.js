@@ -51,6 +51,14 @@
       say(`sent; saved=${currentChat.messages.length}, in prompt=${last.messages.length}, first=${last.messages[1].content.slice(0, 24)}, took ${Math.round(performance.now() - t)} ms`);
     }
   }
+  if (scene === 'undo') {
+    window.fakeReply = '*He leans against the counter and studies you.* *You smirk and tilt your head.* "You always do that when you are hiding something."';
+    document.getElementById('message-input').value = 'Nothing happened. Really.';
+    await sendMessage();
+    say('saved: ' + currentChat.messages.at(-1).content);
+  }
+  if (scene === 'checking') { window.checkDelay = 14000; document.getElementById('message-input').value = 'Nothing happened. Really.'; void sendMessage(); }
+  if (scene === 'switch') { openSettings(); await sleep(300); document.getElementById('dont-play-as-me').closest('.form-group').scrollIntoView({ block: 'center' }); }
   if (scene === 'error') {
     window.fakeError = { status: 429, body: { error: { code: '1305', message: 'overloaded' } } };
     settings.provider = 'zai'; settings.model = 'glm-5.3';
