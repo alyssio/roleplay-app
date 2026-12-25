@@ -11,6 +11,9 @@
 //   GET  ?kv=hidden     read the hide list (public; ids are not a secret)
 //   POST ?kv=hidden     replace the hide list (requires header X-KV-Token)
 //   GET  ?url=<https>   proxy an allowlisted URL only
+//   POST ?url=<NVIDIA_CHAT_URL>   stream one chat request to NVIDIA, that exact
+//                       address only. The caller's key is passed along in the
+//                       Authorization header and is never logged or stored.
 
 const LEAKED_KV_SECRET = 'aly-hidden-2026';
 const MAX_KV_IDS = 5000;
@@ -27,6 +30,10 @@ const PROXY_RULES = [
   { host: 'ella.janitorai.com', prefixes: ['/bot-avatars/'] },
   { host: 'itunes.apple.com', prefixes: ['/search'] },
 ];
+
+// NVIDIA's API sends no CORS headers, so the browser cannot call it directly.
+const NVIDIA_CHAT_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
+const MAX_CHAT_BODY = 4000000;
 
 function corsHeaders() {
   return {
@@ -139,12 +146,41 @@ async function proxy(target, cors) {
   return text('Too many redirects', 502, cors, 'text/plain; charset=utf-8');
 }
 
+async function nvidiaChat(request, cors) {
+  const plain = 'text/plain; charset=utf-8';
+  const authorization = request.headers.get('Authorization') || '';
+  if (!/^Bearer \S+$/.test(authorization)) return text('Missing API key', 401, cors, plain);
+  if (Number(request.headers.get('Content-Length') || '0') > MAX_CHAT_BODY) return text('Payload too large', 413, cors, plain);
+  const body = await request.arrayBuffer();
+  if (body.byteLength > MAX_CHAT_BODY) return text('Payload too large', 413, cors, plain);
+
+  const response = await fetch(NVIDIA_CHAT_URL, {
+    method: 'POST',
+    redirect: 'manual', // the key must not follow a redirect to another host
+    headers: {
+      'Authorization': authorization,
+      'Content-Type': 'application/json',
+      'Accept': 'text/event-stream, application/json',
+    },
+    body,
+  });
+  if (response.status >= 300 && response.status < 400) return text('Redirect blocked', 502, cors, plain);
+
+  const headers = new Headers(cors);
+  headers.set('Content-Type', response.headers.get('Content-Type') || 'application/json');
+  headers.set('Cache-Control', 'no-store, no-transform');
+  // Hand the stream straight back so the reply types out live.
+  return new Response(response.body, { status: response.status, headers });
+}
+
 export default {
   async fetch(request, env) {
     const cors = corsHeaders();
+    const url = new URL(request.url);
+    const isNvidia = !url.searchParams.has('kv') && url.searchParams.get('url') === NVIDIA_CHAT_URL;
+    if (isNvidia) cors['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, HTTP-Referer, X-Title';
     if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
 
-    const url = new URL(request.url);
     if (url.searchParams.get('kv') === 'hidden') {
       if (!env.ROLEPLAY_KV) return text('KV not bound', 503, cors, 'text/plain; charset=utf-8');
 
@@ -169,6 +205,14 @@ export default {
       }
 
       return text('Method not allowed', 405, cors, 'text/plain; charset=utf-8');
+    }
+
+    if (isNvidia && request.method === 'POST') {
+      try {
+        return await nvidiaChat(request, cors);
+      } catch {
+        return text('Proxy error', 502, cors, 'text/plain; charset=utf-8');
+      }
     }
 
     if (request.method !== 'GET') return text('Method not allowed', 405, cors, 'text/plain; charset=utf-8');

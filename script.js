@@ -874,6 +874,8 @@ const PROVIDERS = {
   deepseek:   { label: 'DeepSeek API Key', placeholder: 'sk-…',     endpoint: 'https://api.deepseek.com/v1/chat/completions' },
   openrouter: { label: 'OpenRouter API Key', placeholder: 'sk-or-…', endpoint: 'https://openrouter.ai/api/v1/chat/completions' },
   zai:        { label: 'Z.ai API Key', placeholder: 'Z.ai key', endpoint: 'https://api.z.ai/api/paas/v4/chat/completions' },
+  // NVIDIA sends no CORS headers, so getEndpoint() routes this one through the Worker.
+  nvidia:     { label: 'NVIDIA API Key', placeholder: 'nvapi-…', endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions', viaWorker: true },
 };
 
 // Ids checked against each provider's docs / model list on 16 Dec 2026.
@@ -889,6 +891,7 @@ const PROVIDER_MODELS = {
     'moonshotai/kimi-k3.1-pro',
   ],
   zai: ['glm-5.3', 'glm-5.3-flash', 'glm-5.4'],
+  nvidia: ['deepseek-ai/deepseek-v4.1-flash'],
 };
 
 // Previously offered ids that the provider no longer serves. A saved pick
@@ -929,6 +932,8 @@ function reasoningInfo(provider, model) {
   if (provider === 'deepseek') return { kind: 'deepseek', canDisable: true };
   if (provider === 'zai') return { kind: 'zai', mandatory: true, onEffort: 'low' };
   if (provider === 'openrouter') return OPENROUTER_REASONING[model] || null;
+  // Custom NVIDIA ids from other makers may reject the switch, so only DeepSeek gets it.
+  if (provider === 'nvidia') return /^deepseek-ai\//i.test(model || '') ? { kind: 'nvidia', canDisable: true } : null;
   return null;
 }
 
@@ -1007,6 +1012,11 @@ function applyReasoning(body, provider, model, enabled) {
     if (on) body.reasoning_effort = 'high';
     return;
   }
+  if (provider === 'nvidia') {
+    // Same choices as DeepSeek direct, in the format NVIDIA's servers read.
+    body.chat_template_kwargs = enabled ? { thinking: true, reasoning_effort: 'high' } : { thinking: false };
+    return;
+  }
   if (info.mandatory) {
     body.reasoning = { effort: info.onEffort || 'low', exclude: true };
     return;
@@ -1032,6 +1042,7 @@ const MODEL_LABELS = {
   'deepseek-v4-pro':                     'DeepSeek V4 Pro — smarter, pricier',
   'deepseek/deepseek-v4.1-flash-1017':   'DeepSeek V4.1 Flash (Oct 17) — cheap OpenRouter fallback',
   'z-ai/glm-5.3':                        'GLM 5.3 — primary OpenRouter model',
+  'deepseek-ai/deepseek-v4.1-flash':     'DeepSeek V4.1 Flash — on NVIDIA',
   'glm-5.3':                             'GLM 5.3',
   'glm-5.3-flash':                       'GLM 5.3 Flash',
   'glm-5.4':                             'GLM 5.4',
@@ -1039,7 +1050,8 @@ const MODEL_LABELS = {
 };
 
 function getEndpoint(provider = settings.provider || 'deepseek') {
-  return PROVIDERS[provider]?.endpoint || PROVIDERS.deepseek.endpoint;
+  const cfg = PROVIDERS[provider] || PROVIDERS.deepseek;
+  return cfg.viaWorker ? `${WORKER_BASE}?url=${encodeURIComponent(cfg.endpoint)}` : cfg.endpoint;
 }
 
 let warmedAPIOrigin = null;
@@ -1073,10 +1085,10 @@ function updateProviderUI(provider) {
   document.getElementById('api-key').placeholder       = cfg.placeholder;
   syncThinkingControl();
 
-  // Vision key only needed on DeepSeek (no vision); Google/OpenRouter chat
+  // Vision key only needed on DeepSeek, direct or on NVIDIA; Google/OpenRouter chat
   // keys already power the avatar filter, so hide it for them.
   const visionGroup = document.getElementById('vision-key-group');
-  if (visionGroup) visionGroup.style.display = (provider === 'deepseek') ? '' : 'none';
+  if (visionGroup) visionGroup.style.display = ['deepseek', 'nvidia'].includes(provider) ? '' : 'none';
 }
 
 function selectedChatModel() {
@@ -1194,7 +1206,8 @@ function getRosieConfig(source = settings) {
   if (!apiKey) {
     if (provider === 'openrouter') apiKey = savedOpenRouterKey(source);
     else if (provider === chatProvider) apiKey = chatKey;
-    else apiKey = (source.apiKeys?.[provider] || '').trim() || chatKey;
+    // Another provider's key must never travel through the Worker to NVIDIA.
+    else apiKey = (source.apiKeys?.[provider] || '').trim() || (provider === 'nvidia' ? '' : chatKey);
   }
   return { provider, model, apiKey, endpoint: getEndpoint(provider) };
 }
@@ -2637,7 +2650,7 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
       }), deadline.aborted]);
       if (!response.ok) {
         const err = await Promise.race([response.json().catch(() => ({})), deadline.aborted]);
-        const providerMessage = safeProviderErrorMessage(err?.error?.message || err?.message, apiKey);
+        const providerMessage = safeProviderErrorMessage(err?.error?.message || err?.message || err?.detail, apiKey);
         const msg = response.status === 429
           ? 'Rate limited. Wait a moment and try again.'
           : `HTTP ${response.status}${providerMessage ? ` — ${providerMessage}` : ''}`;
@@ -2870,7 +2883,7 @@ async function requestStorySummary(prompt) {
   });
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(safeProviderErrorMessage(err?.error?.message || err?.message, apiKey) || `HTTP ${response.status}`);
+    throw new Error(safeProviderErrorMessage(err?.error?.message || err?.message || err?.detail, apiKey) || `HTTP ${response.status}`);
   }
   const data = await response.json();
   const visible = createVisibleStream();
@@ -4213,7 +4226,7 @@ async function streamRosieReply(config, bubble, cursor) {
 
   if (!response.ok) {
     const errBody = await response.json().catch(() => ({}));
-    const msg = safeProviderErrorMessage(errBody?.error?.message || errBody?.message, config.apiKey) || `HTTP ${response.status}`;
+    const msg = safeProviderErrorMessage(errBody?.error?.message || errBody?.message || errBody?.detail, config.apiKey) || `HTTP ${response.status}`;
     const error = new Error(response.status === 401
       ? 'API key rejected — open Settings and check your key is saved correctly.'
       : msg);
@@ -4277,7 +4290,7 @@ async function sendRosieMessage() {
   if (freshSettings) settings = freshSettings;
   const primary = getRosieConfig();
   const typedKey = document.getElementById('rosie-api-key')?.value.trim()
-    || document.getElementById('api-key')?.value.trim()
+    || (primary.provider === 'nvidia' && settings.provider !== 'nvidia' ? '' : document.getElementById('api-key')?.value.trim())
     || '';
   if (!primary.apiKey && typedKey) primary.apiKey = typedKey;
 
