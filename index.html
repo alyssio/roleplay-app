@@ -305,6 +305,14 @@
           <input type="password" id="api-key" placeholder="sk-…" autocomplete="off" />
           <p class="field-hint">Saved on this device only.</p>
         </div>
+        <div class="form-group" id="mygpu-control" hidden>
+          <span class="mygpu-title">Your GPU</span>
+          <p class="field-hint" id="mygpu-status" role="status" aria-live="polite">Checking…</p>
+          <div class="mygpu-buttons">
+            <button type="button" class="btn-primary" id="btn-mygpu-start">Start</button>
+            <button type="button" class="btn-secondary" id="btn-mygpu-stop">Stop</button>
+          </div>
+        </div>
         <div class="form-group">
           <label for="model-select">Model</label>
           <select id="model-select">
@@ -823,7 +831,7 @@
       });
     })();
   </script>
-  <script src="script.js?v=120"></script>
+  <script src="script.js?v=121"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
