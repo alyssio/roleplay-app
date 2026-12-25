@@ -2543,9 +2543,13 @@ function parseChatStreamLine(line, apiKey) {
 }
 
 const FIRST_CHAT_CONTENT_TIMEOUT_MS = 60000;
+const NVIDIA_FIRST_CONTENT_TIMEOUT_MS = 180000; // its free queue can be slow to start
 const CHAT_STREAM_IDLE_TIMEOUT_MS = 45000;
 
-function createChatStreamDeadline(controller) {
+function createChatStreamDeadline(controller, provider) {
+  const slowStart = provider === 'nvidia';
+  const firstContentMs = slowStart ? NVIDIA_FIRST_CONTENT_TIMEOUT_MS : FIRST_CHAT_CONTENT_TIMEOUT_MS;
+  const firstContentMessage = `No reply text arrived from the AI provider within ${slowStart ? '3 minutes' : '60 seconds'}. The stream may be stuck; check the provider status or try again.`;
   let timeoutError = null;
   let firstContentTimer = null;
   let idleTimer = null;
@@ -2561,8 +2565,8 @@ function createChatStreamDeadline(controller) {
   };
 
   firstContentTimer = setTimeout(() => {
-    abortWithError('No reply text arrived from the AI provider within 60 seconds. The stream may be stuck; check the provider status or try again.');
-  }, FIRST_CHAT_CONTENT_TIMEOUT_MS);
+    abortWithError(firstContentMessage);
+  }, firstContentMs);
 
   return {
     aborted,
@@ -2576,8 +2580,8 @@ function createChatStreamDeadline(controller) {
       if (!firstContentTimer) return;
       clearTimeout(firstContentTimer);
       firstContentTimer = setTimeout(() => {
-        abortWithError('No reply text arrived from the AI provider within 60 seconds. The stream may be stuck; check the provider status or try again.');
-      }, FIRST_CHAT_CONTENT_TIMEOUT_MS);
+        abortWithError(firstContentMessage);
+      }, firstContentMs);
     },
     startIdleTimeout() {
       this.clearIdleTimeout();
@@ -2656,7 +2660,7 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
     let reader = null;
     let receivedContent = false;
     let streamDone = false;
-    const deadline = createChatStreamDeadline(controller);
+    const deadline = createChatStreamDeadline(controller, provider);
     let accumulated = '';
     const visible = createVisibleStream();
     try {
