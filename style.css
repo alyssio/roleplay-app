@@ -982,16 +982,6 @@ button.char-row-name {
 }
 .input-area textarea::placeholder { color: var(--text-muted); }
 
-.composer-tools {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  position: relative;
-  z-index: 5;
-  margin: 0 4px 8px;
-}
-.composer-tools:not(:has(button:not([hidden]))) { display: none; }
 .writing-mode-choice { display: flex; gap: 8px; }
 .writing-mode-option {
   position: relative;
@@ -1041,6 +1031,29 @@ button.char-row-name {
   opacity: 0.9;
 }
 .thinking-pill[hidden] { display: none; }
+
+/* Brain toggle inside the message box, left of send: icon only, dim = off. */
+.input-area .thinking-pill {
+  flex-shrink: 0;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0;
+  margin-bottom: 1px;
+  border: none;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  opacity: 0.35;
+  filter: grayscale(1);
+  transition: opacity var(--transition), filter var(--transition);
+}
+.input-area .thinking-pill[aria-pressed="true"] {
+  background: transparent;
+  opacity: 1;
+  filter: drop-shadow(0 0 6px rgba(255, 120, 170, 0.75));
+}
 
 .send-btn {
   width: 42px;
@@ -1562,6 +1575,27 @@ input[type="range"] {
 
   /* ---- safe area insets for notch / home bar ---- */
   .input-frame { padding-bottom: max(calc(14px + var(--keyboard-h)), env(safe-area-inset-bottom)); }
+
+  /* ---- chat scrolls behind a see-through composer ----
+     --composer-h is the frame's height (textarea and keyboard included),
+     kept up to date by script.js. Messages fade out just above the message
+     box, and get enough bottom padding that the newest one is never covered. */
+  .input-frame {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: transparent;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .messages-container {
+    padding-bottom: calc(var(--composer-h, 110px) + 32px);
+    scroll-padding-bottom: calc(var(--composer-h, 110px) + 32px);
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--composer-h, 110px) - 28px), transparent calc(100% - var(--composer-h, 110px) + 22px));
+    mask-image: linear-gradient(to bottom, #000 calc(100% - var(--composer-h, 110px) - 28px), transparent calc(100% - var(--composer-h, 110px) + 22px));
+  }
+  .input-area { background: rgba(20, 18, 30, 0.94); }
   .home-toolbar { padding-top: max(10px, env(safe-area-inset-top, 10px)); }
 
   /* ---- character grid: hidden on mobile (lives in char-sheet instead) ---- */

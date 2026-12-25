@@ -240,12 +240,6 @@
       <div class="frame-star frame-star--3">&#10022;</div>
 
       <p id="chat-status" role="status" hidden></p>
-      <div class="composer-tools">
-        <button type="button" id="btn-chat-thinking" class="thinking-pill" hidden aria-pressed="false">
-          <span aria-hidden="true">🧠</span>
-          <span class="thinking-pill-label">Off</span>
-        </button>
-      </div>
       <div class="input-area">
         <textarea
           id="message-input"
@@ -254,6 +248,9 @@
           rows="1"
           autocomplete="off"
         ></textarea>
+        <button type="button" id="btn-chat-thinking" class="thinking-pill" hidden aria-pressed="false" aria-label="Thinking" title="Thinking">
+          <span aria-hidden="true">🧠</span>
+        </button>
         <button class="send-btn" id="send-btn" title="Send">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <line x1="22" y1="2" x2="11" y2="13"/>
@@ -299,6 +296,7 @@
             <option value="openrouter">OpenRouter</option>
             <option value="zai">Z.ai (direct)</option>
             <option value="nvidia">NVIDIA</option>
+            <option value="mygpu">My GPU (rented, started from my PC)</option>
           </select>
           <p class="field-hint">Where roleplay replies come from.</p>
         </div>

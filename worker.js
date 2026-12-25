@@ -14,6 +14,13 @@
 //   POST ?url=<NVIDIA_CHAT_URL>   stream one chat request to NVIDIA, that exact
 //                       address only. The caller's key is passed along in the
 //                       Authorization header and is never logged or stored.
+//   GET    ?kv=gpu      "My GPU": the rented GPU's address + key, encrypted on
+//                       the owner's PC (AES-GCM, pairing code). 404 = GPU off.
+//   POST   ?kv=gpu      store it (header X-GPU-Token = secret GPU_WRITE_TOKEN)
+//   DELETE ?kv=gpu      expire it (X-GPU-Token, or X-GPU-Revoke = the rental's
+//                       revoke token, which the GPU holds for its auto-stop)
+//   The Worker never sees the address or key in clear text. Optional secret
+//   GPU_WRITE_TOKEN; without it the POST answers 503 and nothing else changes.
 
 const LEAKED_KV_SECRET = 'aly-hidden-2026';
 const MAX_KV_IDS = 5000;
@@ -173,6 +180,88 @@ async function nvidiaChat(request, cors) {
   return new Response(response.body, { status: response.status, headers });
 }
 
+// ── My GPU ──────────────────────────────────────────────────────────────
+const GPU_KEY = 'gpu-endpoint';
+const MAX_GPU_BODY = 8000;
+const B64URL = /^[A-Za-z0-9_-]+$/;
+const HEX64 = /^[0-9a-f]{64}$/;
+
+function sameString(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || a.length !== b.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < a.length; i++) mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return mismatch === 0;
+}
+
+async function sha256hex(value) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function gpuWriter(request, env) {
+  const secret = typeof env.GPU_WRITE_TOKEN === 'string' ? env.GPU_WRITE_TOKEN : '';
+  return secret.length >= 32 && sameString(request.headers.get('X-GPU-Token') || '', secret);
+}
+
+async function readGpu(env) {
+  const raw = await env.ROLEPLAY_KV.get(GPU_KEY);
+  if (!raw) return null;
+  try {
+    const record = JSON.parse(raw);
+    if (!record || !(Number(record.exp) > Date.now() / 1000)) return null;
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+async function gpuEndpoint(request, env, cors) {
+  const plain = 'text/plain; charset=utf-8';
+  const noStore = { ...cors, 'Cache-Control': 'no-store' };
+  if (!env.ROLEPLAY_KV) return text('KV not bound', 503, cors, plain);
+
+  if (request.method === 'GET') {
+    const record = await readGpu(env);
+    if (!record) return text(JSON.stringify({ off: true }), 404, noStore, 'application/json; charset=utf-8');
+    const { v, iv, ct, exp } = record;
+    return text(JSON.stringify({ v, iv, ct, exp }), 200, noStore, 'application/json; charset=utf-8');
+  }
+
+  if (request.method === 'POST') {
+    if (typeof env.GPU_WRITE_TOKEN !== 'string' || env.GPU_WRITE_TOKEN.length < 32) return text('GPU_WRITE_TOKEN not set', 503, cors, plain);
+    if (!gpuWriter(request, env)) return text('Unauthorized', 401, cors, plain);
+    if (Number(request.headers.get('Content-Length') || '0') > MAX_GPU_BODY) return text('Payload too large', 413, cors, plain);
+    const body = await request.text();
+    if (body.length > MAX_GPU_BODY) return text('Payload too large', 413, cors, plain);
+    let p;
+    try { p = JSON.parse(body); } catch { return text('Invalid JSON', 400, cors, plain); }
+    const now = Math.floor(Date.now() / 1000);
+    const exp = Math.floor(Number(p?.exp));
+    if (p?.v !== 1 || typeof p.iv !== 'string' || p.iv.length !== 16 || !B64URL.test(p.iv)
+      || typeof p.ct !== 'string' || p.ct.length < 24 || p.ct.length > 6000 || !B64URL.test(p.ct)
+      || !(exp >= now + 120 && exp <= now + 7 * 86400) || typeof p.revokeHash !== 'string' || !HEX64.test(p.revokeHash)) {
+      return text('Invalid GPU entry', 400, cors, plain);
+    }
+    const record = { v: 1, iv: p.iv, ct: p.ct, exp, revokeHash: p.revokeHash };
+    await env.ROLEPLAY_KV.put(GPU_KEY, JSON.stringify(record), { expiration: exp });
+    return text('ok', 200, cors, plain);
+  }
+
+  if (request.method === 'DELETE') {
+    let allowed = gpuWriter(request, env);
+    const revoke = request.headers.get('X-GPU-Revoke') || '';
+    if (!allowed && HEX64.test(revoke)) {
+      const record = await readGpu(env);
+      allowed = !!record && sameString(await sha256hex(revoke), record.revokeHash);
+    }
+    if (!allowed) return text('Unauthorized', 401, cors, plain);
+    await env.ROLEPLAY_KV.delete(GPU_KEY);
+    return text('ok', 200, cors, plain);
+  }
+
+  return text('Method not allowed', 405, cors, plain);
+}
+
 export default {
   async fetch(request, env) {
     const cors = corsHeaders();
@@ -205,6 +294,14 @@ export default {
       }
 
       return text('Method not allowed', 405, cors, 'text/plain; charset=utf-8');
+    }
+
+    if (url.searchParams.get('kv') === 'gpu') {
+      try {
+        return await gpuEndpoint(request, env, cors);
+      } catch {
+        return text('GPU entry error', 500, cors, 'text/plain; charset=utf-8');
+      }
     }
 
     if (isNvidia && request.method === 'POST') {
