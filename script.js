@@ -385,6 +385,7 @@ function toast(msg, type = '', duration = 3000) {
 // Turn raw API/network errors into something a human can act on.
 function friendlyError(err) {
   const raw = (err && err.message ? err.message : String(err)) || '';
+  if (err?.friendly) return raw; // already written for people (My GPU)
   const m = raw.toLowerCase();
   if (err?.name === 'AbortError' || m.includes('abort'))
     return 'The connection to the AI provider was interrupted before a reply arrived. Try again; if it repeats, note whether it happens immediately or after about 60 seconds.';
@@ -876,6 +877,9 @@ const PROVIDERS = {
   zai:        { label: 'Z.ai API Key', placeholder: 'Z.ai key', endpoint: 'https://api.z.ai/api/paas/v4/chat/completions' },
   // NVIDIA sends no CORS headers, so getEndpoint() routes this one through the Worker.
   nvidia:     { label: 'NVIDIA API Key', placeholder: 'nvapi-…', endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions', viaWorker: true },
+  // The rented GPU from the owner's PC. The "key" here is the pairing code; the
+  // real address and API key come from the Worker, decrypted on this device.
+  mygpu:      { label: 'Pairing code (from "Pair GPU" on your PC)', placeholder: 'gpu1-…', endpoint: '', myGpu: true },
 };
 
 // Ids checked against each provider's docs / model list on 16 Dec 2026.
@@ -892,6 +896,7 @@ const PROVIDER_MODELS = {
   ],
   zai: ['glm-5.3', 'glm-5.3-flash', 'glm-5.4'],
   nvidia: ['moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3-flash'],
+  mygpu: ['rented-gpu/cydonia-24b-v4.3'],
 };
 
 // Previously offered ids that the provider no longer serves. A saved pick
@@ -1004,6 +1009,8 @@ function createVisibleStream() {
 
 function applyReasoning(body, provider, model, enabled) {
   const info = reasoningInfo(provider, model);
+  // The rented GPU has a 32K context shared by the prompt and the reply.
+  if (provider === 'mygpu') body.max_tokens ??= 2048;
   if (provider === 'nvidia') {
     // NVIDIA cuts some models off at 1,024 tokens, thinking included, unless told otherwise.
     body.max_tokens ??= info ? 16384 : 4096;
@@ -1060,6 +1067,7 @@ const MODEL_LABELS = {
   'glm-5.3-flash':                       'GLM 5.3 Flash',
   'glm-5.4':                             'GLM 5.4',
   'moonshotai/kimi-k3.1-pro':            'Kimi K3.1 Pro — premium, expensive',
+  'rented-gpu/cydonia-24b-v4.3':         'Cydonia 24B v4.3 — your rented GPU, 32K context',
 };
 
 // Kimi's usual label talks about OpenRouter pricing, so NVIDIA gets its own.
@@ -1074,7 +1082,95 @@ function modelLabel(model, provider) {
 
 function getEndpoint(provider = settings.provider || 'deepseek') {
   const cfg = PROVIDERS[provider] || PROVIDERS.deepseek;
+  if (cfg.myGpu) return WORKER_BASE; // the real address is looked up per request (chatTarget)
   return cfg.viaWorker ? `${WORKER_BASE}?url=${encodeURIComponent(cfg.endpoint)}` : cfg.endpoint;
+}
+
+// ── My GPU ──────────────────────────────────────────────────────────────
+// Start GPU on the owner's PC stores the GPU's HTTPS address and API key in the
+// Worker, encrypted (AES-256-GCM) with a key derived from the pairing code.
+// Here it is fetched for each request and decrypted on this device; the
+// pairing code never leaves the device. 404 from the Worker = the GPU is off.
+const MY_GPU_SALT = 'kimi-bridge-gpu-v1';
+const MY_GPU_AAD = 'my-gpu-v1';
+const MY_GPU_CODE = /^gpu1-[A-Za-z0-9_-]{43}$/;
+const MY_GPU_OFF = 'Your GPU is off. On your PC, double-click "Start GPU", wait until it says Ready, then send again.';
+const MY_GPU_BAD_CODE = 'The My GPU pairing code does not match your PC. In Settings, enter the code that "Pair GPU" on your PC shows.';
+const MY_GPU_UNREACHABLE = 'Could not reach your GPU. It may have just stopped by itself; start it again on your PC.';
+let myGpuKeyCache = { code: '', key: null };
+
+function friendlyFailure(message) {
+  const error = new Error(message);
+  error.friendly = true;
+  return error;
+}
+
+function base64UrlBytes(value) {
+  let s = String(value).replace(/-/g, '+').replace(/_/g, '/');
+  while (s.length % 4) s += '=';
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+}
+
+async function myGpuKey(code) {
+  if (myGpuKeyCache.code === code && myGpuKeyCache.key) return myGpuKeyCache.key;
+  const enc = new TextEncoder();
+  const ikm = await crypto.subtle.importKey('raw', base64UrlBytes(code.slice(5)), 'HKDF', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: enc.encode(MY_GPU_SALT), info: enc.encode('enc') },
+    ikm, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
+  );
+  myGpuKeyCache = { code, key };
+  return key;
+}
+
+async function myGpuTarget(code) {
+  code = String(code || '').trim();
+  if (!MY_GPU_CODE.test(code)) throw friendlyFailure(MY_GPU_BAD_CODE);
+  let response;
+  try {
+    response = await fetch(`${WORKER_BASE}?kv=gpu`, { cache: 'no-store' });
+  } catch {
+    throw friendlyFailure('Could not check whether your GPU is on (network error). Try again.');
+  }
+  if (response.status === 404) throw friendlyFailure(MY_GPU_OFF);
+  if (!response.ok) throw friendlyFailure(`Could not check whether your GPU is on (HTTP ${response.status}). Try again.`);
+  const record = await response.json().catch(() => null);
+  if (!record || !(Number(record.exp) * 1000 > Date.now())) throw friendlyFailure(MY_GPU_OFF);
+  let info;
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: base64UrlBytes(record.iv), additionalData: new TextEncoder().encode(MY_GPU_AAD) },
+      await myGpuKey(code), base64UrlBytes(record.ct),
+    );
+    info = JSON.parse(new TextDecoder().decode(plain));
+  } catch {
+    throw friendlyFailure(MY_GPU_BAD_CODE);
+  }
+  let url;
+  try { url = new URL(info.url); } catch { throw friendlyFailure(MY_GPU_BAD_CODE); }
+  if (url.protocol !== 'https:' || typeof info.key !== 'string' || !info.key) throw friendlyFailure(MY_GPU_BAD_CODE);
+  if (!(Number(info.exp) * 1000 > Date.now())) throw friendlyFailure(MY_GPU_OFF);
+  return { endpoint: `${url.origin}/v1/chat/completions`, apiKey: info.key, myGpu: true };
+}
+
+// Where a chat request goes. Every provider but My GPU is unchanged.
+async function chatTarget(provider, apiKey) {
+  if (PROVIDERS[provider]?.myGpu) return myGpuTarget(apiKey);
+  return { endpoint: getEndpoint(provider), apiKey };
+}
+
+async function fetchChat(target, init) {
+  if (!target.myGpu) return fetch(target.endpoint, init);
+  let response;
+  try {
+    response = await fetch(target.endpoint, init);
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    throw friendlyFailure(MY_GPU_UNREACHABLE);
+  }
+  if (response.status === 401 || response.status === 403) throw friendlyFailure('Your GPU refused the request. It was probably restarted; send again.');
+  if (response.status === 503) throw friendlyFailure('Your GPU is still loading the model. Wait a minute and send again.');
+  return response;
 }
 
 let warmedAPIOrigin = null;
@@ -1229,8 +1325,9 @@ function getRosieConfig(source = settings) {
   if (!apiKey) {
     if (provider === 'openrouter') apiKey = savedOpenRouterKey(source);
     else if (provider === chatProvider) apiKey = chatKey;
-    // Another provider's key must never travel through the Worker to NVIDIA.
-    else apiKey = (source.apiKeys?.[provider] || '').trim() || (provider === 'nvidia' ? '' : chatKey);
+    // Another provider's key must never travel through the Worker to NVIDIA,
+    // and the My GPU pairing code must never be sent to any provider.
+    else apiKey = (source.apiKeys?.[provider] || '').trim() || (provider === 'nvidia' || chatProvider === 'mygpu' ? '' : chatKey);
   }
   return { provider, model, apiKey, endpoint: getEndpoint(provider) };
 }
@@ -2664,11 +2761,12 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
     let accumulated = '';
     const visible = createVisibleStream();
     try {
-      const response = await Promise.race([fetch(getEndpoint(provider), {
+      const target = await Promise.race([chatTarget(provider, apiKey), deadline.aborted]);
+      const response = await Promise.race([fetchChat(target, {
         method: 'POST',
         headers: {
           'Content-Type':  'application/json',
-          'Authorization': `Bearer ${apiKey}`,
+          'Authorization': `Bearer ${target.apiKey}`,
           'HTTP-Referer':  window.location.href,
           'X-Title':       'Roleplay Chat',
         },
@@ -2781,6 +2879,7 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
 
 const DEFAULT_HISTORY_TOKENS = 56000;
 const GROQ_HISTORY_TOKENS = 2400;
+const MY_GPU_HISTORY_TOKENS = 20000; // 32K context minus system prompt and reply
 const MEMORY_CHUNK_MIN = 12;
 const MEMORY_CHUNK_MAX = 24;
 const MEMORY_MSG_CHARS = 500;
@@ -2816,6 +2915,7 @@ function readHistoryBudget() {
 
 function historyTokenLimit() {
   if ((settings.provider || 'deepseek') === 'groq') return GROQ_HISTORY_TOKENS;
+  if (settings.provider === 'mygpu') return MY_GPU_HISTORY_TOKENS;
   const configured = Number(settings.historyTokenBudget);
   if (Number.isFinite(configured) && configured >= 4000) return Math.min(Math.round(configured), 128000);
   return DEFAULT_HISTORY_TOKENS;
@@ -2898,11 +2998,12 @@ async function requestStorySummary(prompt) {
     ],
   };
   applyReasoning(body, provider, model, false);
-  const response = await fetch(getEndpoint(provider), {
+  const target = await chatTarget(provider, apiKey);
+  const response = await fetchChat(target, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
+      'Authorization': `Bearer ${target.apiKey}`,
       'HTTP-Referer': window.location.href,
       'X-Title': 'Roleplay Chat',
     },
@@ -3967,11 +4068,12 @@ ${raw}
 
 Return ONLY the JSON object, no markdown, no explanation.`;
 
-    const response = await fetch(getEndpoint(), {
+    const target = await chatTarget(settings.provider || 'deepseek', settings.apiKey);
+    const response = await fetchChat(target, {
       method: 'POST',
       headers: {
         'Content-Type':  'application/json',
-        'Authorization': `Bearer ${settings.apiKey}`,
+        'Authorization': `Bearer ${target.apiKey}`,
         'HTTP-Referer':  window.location.href,
         'X-Title':       'Roleplay Chat',
       },
@@ -4240,11 +4342,14 @@ function rosieRequestBody(config) {
 }
 
 async function streamRosieReply(config, bubble, cursor) {
-  const response = await fetch(config.endpoint, {
+  const target = PROVIDERS[config.provider]?.myGpu
+    ? await chatTarget(config.provider, config.apiKey)
+    : { endpoint: config.endpoint, apiKey: config.apiKey };
+  const response = await fetchChat(target, {
     method: 'POST',
     headers: {
       'Content-Type':  'application/json',
-      'Authorization': `Bearer ${config.apiKey}`,
+      'Authorization': `Bearer ${target.apiKey}`,
       'HTTP-Referer':  window.location.href,
       'X-Title':       'Roleplay Chat',
     },
@@ -4317,7 +4422,7 @@ async function sendRosieMessage() {
   if (freshSettings) settings = freshSettings;
   const primary = getRosieConfig();
   const typedKey = document.getElementById('rosie-api-key')?.value.trim()
-    || (primary.provider === 'nvidia' && settings.provider !== 'nvidia' ? '' : document.getElementById('api-key')?.value.trim())
+    || ((primary.provider === 'nvidia' && settings.provider !== 'nvidia') || (settings.provider === 'mygpu' && primary.provider !== 'mygpu') ? '' : document.getElementById('api-key')?.value.trim())
     || '';
   if (!primary.apiKey && typedKey) primary.apiKey = typedKey;
 
@@ -5751,6 +5856,18 @@ if (window.visualViewport) {
   };
   window.visualViewport.addEventListener('resize', onViewportChange);
   window.visualViewport.addEventListener('scroll', onViewportChange);
+}
+
+// Phones: the composer floats over the chat (style.css), so the messages need
+// to know how tall it is right now (it grows with the textarea and keyboard).
+const composerFrame = document.querySelector('.input-frame');
+if (composerFrame && 'ResizeObserver' in window) {
+  new ResizeObserver(() => {
+    const messages = document.getElementById('messages-container');
+    const followOutput = currentChat && messages && isNearChatBottom(messages);
+    document.documentElement.style.setProperty('--composer-h', `${Math.ceil(composerFrame.offsetHeight)}px`);
+    if (followOutput) scrollToBottom();
+  }).observe(composerFrame);
 }
 
 // Boot
