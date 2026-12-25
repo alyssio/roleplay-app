@@ -1195,7 +1195,8 @@ async function myGpuTarget(code) {
 let myGpuControlKeyCache = { code: '', key: null };
 let myGpuPollTimer = null;
 let myGpuBusy = false;
-let myGpuStopProblem = ''; // a failed Stop: stays in Settings until Vast.ai says the GPU is off
+let myGpuStopProblem = ''; // a failed Stop: stays in Settings until the GPU is off
+let myGpuStopTarget = null; // its address, when Vast.ai says "gone" but it still answers
 
 async function myGpuControlKey(code) {
   if (myGpuControlKeyCache.code === code && myGpuControlKeyCache.key) return myGpuControlKeyCache.key;
@@ -1290,9 +1291,14 @@ async function refreshMyGpuStatus() {
   try {
     const status = await myGpuControl('status');
     if (myGpuBusy) return; // Start or Stop was pressed meanwhile
-    if ((status.state || 'off') === 'off') myGpuStopProblem = '';
-    setMyGpuWarning(myGpuStopProblem);
+    if ((status.state || 'off') === 'off' && !(myGpuStopTarget && await myGpuStillAnswers(myGpuStopTarget, 1))) {
+      myGpuStopProblem = '';
+      myGpuStopTarget = null;
+    }
+    if (myGpuBusy) return;
     renderMyGpuStatus(status);
+    setMyGpuWarning(myGpuStopProblem);
+    if (myGpuStopProblem) document.getElementById('btn-mygpu-stop').disabled = false;
     scheduleMyGpuPoll(status.state);
   } catch (err) {
     const el = document.getElementById('mygpu-status');
@@ -1335,8 +1341,8 @@ async function startMyGpu() {
 // Does the GPU itself still answer? One that was just stopped can take a few
 // seconds to go quiet, so ask up to three times. Listing models costs nothing.
 const MY_GPU_STOP_CHECK_MS = 4000;
-async function myGpuStillAnswers(target) {
-  for (let i = 0; i < 3; i++) {
+async function myGpuStillAnswers(target, tries = 3) {
+  for (let i = 0; i < tries; i++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
@@ -1351,7 +1357,7 @@ async function myGpuStillAnswers(target) {
     } finally {
       clearTimeout(timer);
     }
-    if (i < 2) await wait(MY_GPU_STOP_CHECK_MS);
+    if (i < tries - 1) await wait(MY_GPU_STOP_CHECK_MS);
   }
   return true;
 }
@@ -1367,10 +1373,14 @@ async function stopMyGpu() {
   let problem = '';
   try {
     // Read the address first: the Worker forgets it on Stop.
-    const target = await myGpuTarget(myGpuPairingCode()).catch(() => null);
+    const target = await myGpuTarget(myGpuPairingCode()).catch(() => null) || myGpuStopTarget;
+    myGpuStopTarget = null;
     const result = await myGpuControl('stop');
     if (!result.gone) problem = 'Vast.ai still lists the GPU.';
-    else if (target && await myGpuStillAnswers(target)) problem = 'Vast.ai says it is gone, but the GPU still answers.';
+    else if (target && await myGpuStillAnswers(target)) {
+      problem = 'Vast.ai says it is gone, but the GPU still answers.';
+      myGpuStopTarget = target;
+    }
     if (!problem) {
       renderMyGpuStatus(result);
       el.textContent = result.stopped === 0
@@ -1651,6 +1661,7 @@ function populateSettingsForm() {
   document.getElementById('persona-name').value        = settings.persona?.name        || '';
   document.getElementById('persona-desc').value        = settings.persona?.description || '';
   document.getElementById('ooc-enabled').checked       = settings.oocEnabled ?? true;
+  document.getElementById('dont-play-as-me').checked   = settings.dontPlayAsMe ?? true;
   const historyBudget = document.getElementById('history-budget');
   if (historyBudget) historyBudget.value = settings.historyTokenBudget || 56000;
   const syncKey = document.getElementById('hidden-sync-key');
@@ -1734,6 +1745,7 @@ async function saveSettings({ silent = false, close = false } = {}) {
     temperature: parseFloat(document.getElementById('temperature').value),
     historyTokenBudget: readHistoryBudget(),
     oocEnabled:  document.getElementById('ooc-enabled').checked,
+    dontPlayAsMe: document.getElementById('dont-play-as-me').checked,
     rosieProvider: document.getElementById('rosie-provider-select').value,
     rosieModel,
     rosieApiKey: document.getElementById('rosie-api-key').value.trim(),
@@ -2918,6 +2930,12 @@ function createMessageEl(msg, index) {
     }
   }
 
+  if (!isUser && msg.uncut) {
+    const undoBtn = makeActionBtn('Undo cut', `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>`);
+    undoBtn.addEventListener('click', () => undoCut(index));
+    actions.appendChild(undoBtn);
+  }
+
   if (isLastAI) {
     // Regenerate — last AI message only
     const regenBtn = makeActionBtn('Regenerate', `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`);
@@ -3044,7 +3062,7 @@ function providerError(provider, status, code, message = '') {
   else if (status === 402 || /insufficient[ _](?:balance|quota|credits?|funds)/i.test(said)) text = `${name} is out of money. Add credit to your ${name} account, then try again.`;
   else if (status === 401 || /invalid[ _]api[ _]key|api key not valid|incorrect api key/i.test(said)) text = `${name} rejected your API key. Check it in Settings.`;
   else if (status === 403) text = `${name} blocked the request (key restriction or region).${quote}`;
-  else if (status === 429) text = `${name} got too many requests. Wait a moment and try again.`;
+  else if (status === 429) text = `${name} got too many requests.${quote || ' Wait a moment and try again.'}`;
   else if (status === 404 || /model_not_found|no endpoints|unknown model|model not (?:found|exist)|model\b.{0,80}\bdoes not exist/i.test(said)) text = `${name} doesn't have that model for your key. Pick a different model in Settings.`;
   else if (status === 413 || /context[ _]length|maximum context|available context/i.test(said)) text = `The chat got too long for this ${name} model. Clear or shorten it, then try again.`;
   else if (status >= 500) text = `${name} is having server trouble (HTTP ${status}). Try again shortly.`;
@@ -3298,14 +3316,15 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
 
   let previewTimer = null;
   let latestPreview = '';
+  let previewBubble = typingBubble;
   const queuePreview = text => {
     latestPreview = text;
     if (previewTimer) return;
     previewTimer = setTimeout(() => {
       previewTimer = null;
       const followOutput = currentChat === chat && isNearChatBottom(container);
-      typingBubble.classList.remove('typing-bubble');
-      typingBubble.textContent = latestPreview;
+      previewBubble.classList.remove('typing-bubble');
+      previewBubble.textContent = latestPreview;
       if (followOutput) scrollToBottom();
     }, 50);
   };
@@ -3320,23 +3339,29 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
   try {
     // The rented GPU answers one request at a time, so let its summary finish first.
     if (provider === 'mygpu') await waitForMemoryJob(chat.id);
-    const messages = buildAPIMessages(chat, character, usePersona, historyMessages);
+    const userName = (usePersona && settings.persona?.name) || 'User';
+    const lastUserMessage = fillPlaceholders(historyMessages.findLast(message => message.role === 'user')?.content, character, userName);
+    const guard = (settings.dontPlayAsMe ?? true) && !isOocMessage(lastUserMessage);
+    let messages = buildAPIMessages(chat, character, usePersona, historyMessages);
+    if (guard) messages = withPlayReminder(messages, character.name, userName);
     const body = { model, temperature: temp, stream: true, messages };
     applyReasoning(body, provider, model, settings.thinkingEnabled ?? false);
     if (provider === 'mygpu') applyMyGpuChatOptions(body);
     if (maxTokens) body.max_tokens = maxTokens;
-    const answer = await withBusyRetries(provider, () => readChatReply(provider, apiKey, body, queuePreview), note => {
+    const setNote = note => {
       chatRetryNote = note;
       updateChatControls();
-    });
+    };
+    const generate = () => withBusyRetries(provider, () => readChatReply(provider, apiKey, body, queuePreview), setNote);
+    const answer = await generate();
 
     const replaceHistory = historyMessages !== chat.messages;
-    const lastUserMessage = historyMessages.findLast(message => message.role === 'user')?.content;
-    const userName = (usePersona && settings.persona?.name) || 'User';
-    const content = cutEchoedLines(answer, fillPlaceholders(lastUserMessage, character, userName));
-    const reply = { role: 'assistant', content, timestamp: Date.now() };
+    let pieces = splitSentences(answer);
+    let cut = echoedSentences(pieces, lastUserMessage);
+    const reply = replyWithout(answer, pieces, cut);
     saving = true;
     await persistChatMessages(chat, [...historyMessages, reply], storyMemoryPatch(chat, historyMessages));
+    saving = false;
 
     if (currentChat === chat) {
       const followOutput = isNearChatBottom(container);
@@ -3348,6 +3373,51 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
         typingRow.replaceWith(createMessageEl(reply, chat.messages.length - 1));
       }
       if (followOutput) scrollToBottom();
+    }
+    streamingRow = null;
+
+    // The reply is saved by now. Whatever goes wrong below, it stays as it is.
+    if (guard) {
+      const index = chat.messages.length - 1;
+      const showReply = message => {
+        clearTimeout(previewTimer);
+        previewTimer = null;
+        const row = currentChat === chat ? container.children[index] : null;
+        if (!row) return;
+        const followOutput = isNearChatBottom(container);
+        row.replaceWith(createMessageEl(message, index));
+        if (followOutput) scrollToBottom();
+      };
+      const check = (text, parts) => sentencesPlayingUser({ provider, model, apiKey, messages, text, pieces: parts, charName: character.name, userName });
+      let rewriting = false;
+      try {
+        setNote('Checking the reply…');
+        let next = null;
+        const flagged = await check(answer, pieces);
+        if (flagged) {
+          cut = new Set([...cut, ...flagged]);
+          next = replyWithout(answer, pieces, cut);
+          if (cutShare(pieces, cut) > 0.5) {
+            setNote(`That reply played as ${userName} too much. Writing a new one…`);
+            next = null; // if the new try fails, the first reply stays whole
+            rewriting = true;
+            previewBubble = (currentChat === chat && container.children[index]?.querySelector('.msg-bubble')) || typingBubble;
+            const second = await generate();
+            setNote('Checking the reply…');
+            pieces = splitSentences(second);
+            cut = echoedSentences(pieces, lastUserMessage);
+            for (const i of (await check(second, pieces)) || []) cut.add(i);
+            next = replyWithout(second, pieces, cut);
+          }
+        }
+        if (next && next.content !== reply.content) {
+          await persistChatMessages(chat, [...chat.messages.slice(0, index), next]);
+          showReply(next);
+        } else if (rewriting) showReply(reply);
+      } catch (err) {
+        console.warn('Reply check skipped', friendlyError(err, provider));
+        if (rewriting) showReply(chat.messages[index]);
+      }
     }
     void maybeUpdateStoryMemory(chat, character, usePersona);
     return true;
@@ -3492,12 +3562,18 @@ function dropRepeatedSentences(messages) {
 
 const sentenceWords = normalized => normalized.match(/[\p{L}\p{N}]+(?:['-][\p{L}\p{N}]+)*/gu) || [];
 
-// Cuts sentences from a new reply that quote the user's last message: a whole
-// line, speech, action or sentence of theirs, on its own or inside a longer
-// sentence. A reply with nothing to cut comes back unchanged.
-function cutEchoedLines(reply, lastUserMessage) {
+const isOocMessage = text => /^\s*[[(]OOC/i.test(String(text || ''));
+
+// Which sentences of a new reply just quote the user's last message back: a
+// whole line, speech, action or sentence of theirs. It has to be nearly all of
+// the sentence, or nearly all of a speech inside it, so an answer that only
+// starts with the same words ("I love you so much more than…") stays.
+const ECHO_SHARE = 0.85;
+
+function echoedSentences(pieces, lastUserMessage) {
   const source = String(lastUserMessage || '');
-  if (!reply || !source.trim() || /^\s*[[(]OOC/i.test(source)) return reply;
+  const dropped = new Set();
+  if (!pieces.length || !source.trim() || isOocMessage(source)) return dropped;
 
   const units = new Map(); // normalized -> may it span several sentences of the reply?
   const addUnit = (text, spans) => {
@@ -3510,14 +3586,16 @@ function cutEchoedLines(reply, lastUserMessage) {
     for (const part of [...parts, ...line.split(/\*+[^*]+\*+/)]) addUnit(part, splitSentences(part.trim()).length > 1);
   }
   for (const piece of splitSentences(source)) addUnit(piece.text, false);
-  if (!units.size) return reply;
+  if (!units.size) return dropped;
 
-  const pieces = splitSentences(reply);
   const words = []; // { word, piece } for the whole reply
   pieces.forEach((piece, i) => {
     for (const word of sentenceWords(normalizeSentence(piece.text))) words.push({ word, piece: i });
   });
-  const dropped = new Set();
+  const quotesIt = (text, wanted) => (text.match(/"[^"]+"|“[^”]+”/g) || []).some(speech => {
+    const said = sentenceWords(normalizeSentence(speech));
+    return wanted.length >= ECHO_SHARE * said.length && ` ${said.join(' ')} `.includes(` ${wanted.join(' ')} `);
+  });
   for (const [unit, spans] of units) {
     const wanted = sentenceWords(unit);
     for (let at = 0; at + wanted.length <= words.length; at++) {
@@ -3525,12 +3603,137 @@ function cutEchoedLines(reply, lastUserMessage) {
       const first = words[at].piece;
       const last = words[at + wanted.length - 1].piece;
       if (first !== last && !spans) continue;
+      const around = words.filter(entry => entry.piece >= first && entry.piece <= last).length;
+      if (wanted.length < ECHO_SHARE * around && !(first === last && quotesIt(pieces[first].text, wanted))) continue;
       for (let i = first; i <= last; i++) dropped.add(i);
     }
   }
-  if (!dropped.size) return reply;
-  const result = joinWithout(pieces, dropped);
-  return hasWords(result) ? result : reply;
+  return dropped;
+}
+
+// The reply to save, without the cut sentences. `uncut` keeps the full original
+// for "Undo cut". If nothing would be left, nothing is cut.
+function replyWithout(original, pieces, cut) {
+  const reply = { role: 'assistant', content: original, timestamp: Date.now() };
+  if (!cut.size) return reply;
+  const content = joinWithout(pieces, cut);
+  return hasWords(content) ? { ...reply, content, uncut: original } : reply;
+}
+
+function cutShare(pieces, cut) {
+  const size = i => normalizeSentence(pieces[i].text).length;
+  const total = pieces.reduce((sum, _, i) => sum + size(i), 0);
+  return total ? [...cut].reduce((sum, i) => sum + size(i), 0) / total : 0;
+}
+
+// ── "Don't play as me" ──
+// The reminder goes after the newest message, never in the system prompt, so the
+// start of the prompt stays the same and caching keeps working. It is only in
+// what is sent, not in the saved chat.
+function withPlayReminder(messages, charName, userName) {
+  const last = messages.at(-1);
+  if (last?.role !== 'user') return messages;
+  const note = `[Writer's note, not part of the story: Never write what ${userName} does, says, thinks, feels or decides. `
+    + `That includes staying silent, watching, smirking, nodding, or anything their reflection or voice does on its own. `
+    + `It also counts when ${charName} calls ${userName} "you". React only to what ${userName} already wrote. `
+    + `If ${charName} asks ${userName} something, stop there. Never quote ${userName}'s message back.]`;
+  return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n${note}` }];
+}
+
+const PLAY_CHECK_TIMEOUT_MS = 15000;
+
+function playCheckPrompt(lines, charName, userName) {
+  return `[Check of your last reply. Stop the story for this. ${userName} belongs to the human writer, and only they decide what ${userName} does.]
+
+Which of these numbered sentences make up something NEW for ${userName}: an action, a movement, spoken words, a thought, a feeling, a reaction or a decision? Staying silent, waiting, watching, smirking or nodding counts, and so does anything ${userName}'s reflection, voice or body does on its own. When ${charName} or the narration says "you", that means ${userName}.
+
+Do NOT list:
+- what ${userName} already did or said in their last message
+- ${charName}'s guesses, opinions, questions, orders, wishes or teasing about ${userName}
+- what ${charName} or anyone else does, even to ${userName}
+
+${lines.map((line, i) => `${i + 1}. ${line}`).join('\n')}
+
+Answer with only the numbers, separated by commas. If there are none, answer 0. Do not explain.`;
+}
+
+// "2, 5", "2-4" or "none". Anything else counts as a failed check (null).
+function readCheckAnswer(text, count) {
+  const answer = String(text || '').trim().toLowerCase().replace(/\b(?:sentences?|numbers?|and|answer)\b/g, ' ');
+  if (/^\W*(?:none|0)\W*$/.test(answer)) return new Set();
+  if (!/^[\d\s,.;:&()[\]*–-]+$/.test(answer)) return null;
+  const numbers = new Set();
+  for (const [, from, to] of answer.matchAll(/(\d+)(?:\s*[–-]\s*(\d+))?/g)) {
+    const end = Number(to || from);
+    if (Number(from) < 1 || end > count || end < Number(from)) return null;
+    for (let n = Number(from); n <= end; n++) numbers.add(n);
+  }
+  return numbers.size ? numbers : null;
+}
+
+// Asks the same model which sentences play the user's character. It continues
+// the prompt that made the reply, so a cached prompt is reused, not replaced.
+// Returns the piece numbers to cut, or null when the check failed or was slow.
+async function sentencesPlayingUser({ provider, model, apiKey, messages, text, pieces, charName, userName }) {
+  const checked = pieces.map((_, i) => i).filter(i => hasWords(pieces[i].text));
+  const lines = checked.map(i => pieces[i].text.replace(/\s+/g, ' ').trim());
+  const thinks = reasoningInfo(provider, model)?.mandatory || provider === 'google';
+  const body = {
+    model,
+    temperature: 0,
+    stream: false,
+    max_tokens: provider === 'groq' ? 600 : (thinks ? 1600 : 120), // Groq's free limit is per minute
+    messages: [...messages, { role: 'assistant', content: text }, { role: 'user', content: playCheckPrompt(lines, charName, userName) }],
+  };
+  applyReasoning(body, provider, model, false);
+  if (provider === 'mygpu') body.cache_prompt = true;
+
+  const controller = new AbortController();
+  let timer;
+  const tooSlow = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(friendlyFailure('The check took over 15 seconds.'));
+      controller.abort();
+    }, PLAY_CHECK_TIMEOUT_MS);
+  });
+  const ask = async () => {
+    const target = await chatTarget(provider, apiKey);
+    const response = await fetchChat(target, {
+      method: 'POST',
+      headers: {
+        'Content-Type':  'application/json',
+        'Authorization': `Bearer ${target.apiKey}`,
+        'HTTP-Referer':  window.location.href,
+        'X-Title':       'Roleplay Chat',
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!response.ok) throw await providerErrorFromResponse(provider, response, target.apiKey);
+    const data = await response.json();
+    if (data.error) throw providerErrorFromBody(provider, 0, data, target.apiKey);
+    const visible = createVisibleStream();
+    return visible.push(data.choices?.[0]?.message?.content || '') + visible.flush();
+  };
+  try {
+    const numbers = readCheckAnswer(await Promise.race([ask(), tooSlow]), lines.length);
+    return numbers && new Set([...numbers].map(n => checked[n - 1]));
+  } catch (err) {
+    console.warn('Reply check skipped', friendlyError(err, provider));
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Puts back everything that was cut from a reply.
+async function undoCut(index) {
+  if (busyChat || !currentChat || deletingCharacterId === currentChat.id) return;
+  const chat = currentChat;
+  const { uncut, ...message } = chat.messages[index] || {};
+  if (!uncut) return;
+  const messages = chat.messages.map((msg, i) => i === index ? { ...message, content: uncut } : msg);
+  if (await saveChatHistory(chat, messages, { keepScroll: true })) toast('The full reply is back.', 'success');
 }
 
 const DEFAULT_HISTORY_TOKENS = 56000;
@@ -3913,7 +4116,7 @@ function buildAPIMessages(chat, character, usePersona, historyMessages = chat.me
   return [{ role: 'system', content: systemContent }, ...dropRepeatedSentences(recent)];
 }
 
-let chatRetryNote = ''; // shown under the chat while a busy provider is retried
+let chatRetryNote = ''; // shown above the message box while a reply is retried or checked
 
 function updateChatControls() {
   document.getElementById('send-btn').disabled = !!busyChat;
@@ -3992,7 +4195,8 @@ async function saveEditedReply() {
   const index = editMsgIndex;
   closeEditMessage();
   if (chat.messages[index].content === newContent) return;
-  const messages = chat.messages.map((msg, i) => i === index ? { ...msg, content: newContent } : msg);
+  const { uncut, ...edited } = chat.messages[index]; // the edit replaces the uncut version too
+  const messages = chat.messages.map((msg, i) => i === index ? { ...edited, content: newContent } : msg);
   if (await saveChatHistory(chat, messages, { keepScroll: true })) {
     toast('Reply updated.', 'success');
   } else if (currentChat === chat && editMsgIndex === null) {
@@ -4353,6 +4557,10 @@ async function init() {
   document.getElementById('rosie-model-select').addEventListener('change', scheduleAutoSave);
   document.getElementById('temperature').addEventListener('change', scheduleAutoSave);
   document.getElementById('ooc-enabled').addEventListener('change', scheduleAutoSave);
+  document.getElementById('dont-play-as-me').addEventListener('change', (e) => {
+    settings.dontPlayAsMe = e.target.checked;
+    scheduleAutoSave();
+  });
 
   document.getElementById('temperature').addEventListener('input', (e) => {
     document.getElementById('temp-display').textContent = parseFloat(e.target.value).toFixed(2);
