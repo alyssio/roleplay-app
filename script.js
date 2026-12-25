@@ -383,27 +383,30 @@ function toast(msg, type = '', duration = 3000) {
 }
 
 // Turn raw API/network errors into something a human can act on.
-function friendlyError(err) {
+// Pass the provider whenever one was being called, so the message names it.
+function friendlyError(err, provider) {
   const raw = (err && err.message ? err.message : String(err)) || '';
-  if (err?.friendly) return raw; // already written for people (My GPU)
+  if (err?.friendly) return raw; // already written for people (My GPU, providerError)
+  const name = PROVIDER_NAMES[provider] || '';
   const m = raw.toLowerCase();
   if (err?.name === 'AbortError' || m.includes('abort'))
-    return 'The connection to the AI provider was interrupted before a reply arrived. Try again; if it repeats, note whether it happens immediately or after about 60 seconds.';
-  if (m.includes('failed to fetch') || m.includes('networkerror') || m.includes('load failed') || m.includes('cors'))
-    return 'Network error — check your internet connection and try again.';
-  if (m.includes('401') || m.includes('unauthorized') || m.includes('invalid key') || m.includes('api key not valid'))
-    return 'API key rejected — double-check your key in Settings.';
-  if (m.includes('403') || m.includes('forbidden') || m.includes('location') || m.includes('permission'))
-    return 'Blocked by the provider (key restriction or region). Check your provider/account settings.';
-  if (m.includes('429') || m.includes('rate') || m.includes('quota') || m.includes('too many'))
-    return 'Rate limited. Wait a moment and try again.';
-  if (m.includes('no endpoints') || m.includes('404') || m.includes('not found') || m.includes('does not exist'))
-    return "That model isn't available on your key — pick a different model in Settings.";
-  if (m.includes('too large') || m.includes('context length') || m.includes('maximum context') || m.includes('413'))
-    return 'The chat got too long for this model — clear or shorten it, then try again.';
-  if (m.includes('500') || m.includes('502') || m.includes('503') || m.includes('overloaded') || m.includes('unavailable'))
-    return 'The AI provider is having a moment (server error). Try again shortly.';
-  return raw || 'Something went wrong.';
+    return `The connection to ${name || 'the AI provider'} was interrupted before a reply arrived. Try again; if it repeats, note whether it happens immediately or after about 60 seconds.`;
+  if (/failed to fetch|fetch failed|network ?error|load failed|connection was lost|input stream|\bcors\b/.test(m))
+    return name ? `Couldn't reach ${name}. Check your internet connection and try again.` : 'Network error — check your internet connection and try again.';
+  if (/\b401\b|unauthorized|invalid key|api key not valid/.test(m))
+    return name ? `${name} rejected your API key. Check it in Settings.` : 'API key rejected — double-check your key in Settings.';
+  if (/\b403\b|forbidden|user location|permission/.test(m))
+    return `Blocked by ${name || 'the provider'} (key restriction or region). Check your provider/account settings.`;
+  if (/\b429\b|\brate.?limit|\bquota\b|too many requests/.test(m))
+    return name ? `${name} got too many requests. Wait a moment and try again.` : 'Rate limited. Wait a moment and try again.';
+  if (/no endpoints|\b404\b|not found|does not exist/.test(m))
+    return name ? `${name} doesn't have that model for your key. Pick a different model in Settings.` : "That model isn't available on your key — pick a different model in Settings.";
+  if (/too large|context length|maximum context|\b413\b/.test(m))
+    return `The chat got too long for ${name ? `this ${name} model` : 'this model'} — clear or shorten it, then try again.`;
+  if (/\b50[0234]\b|overloaded|unavailable/.test(m))
+    return `${name || 'The AI provider'} is having a moment (server error). Try again shortly.`;
+  if (!raw) return 'Something went wrong.';
+  return name && !raw.includes(name) ? `${name}: ${raw}` : raw;
 }
 
 // ─────────────────────────────────────────────
@@ -885,6 +888,12 @@ const PROVIDERS = {
   mygpu:      { label: 'Pairing code (from "Pair GPU" on your PC)', placeholder: 'gpu1-…', endpoint: '', myGpu: true },
 };
 
+// Short names for error messages.
+const PROVIDER_NAMES = {
+  groq: 'Groq', google: 'Google', deepseek: 'DeepSeek', openrouter: 'OpenRouter',
+  zai: 'Z.ai', nvidia: 'NVIDIA', mygpu: 'My GPU',
+};
+
 // Ids checked against each provider's docs / model list on 16 Dec 2026.
 // DeepSeek's API only accepts deepseek-flash (served by V4.1-Flash-1214)
 // and deepseek-v4-pro. deepseek-chat and deepseek-reasoner were retired.
@@ -1008,6 +1017,28 @@ function createVisibleStream() {
     push: chunk => consume(String(chunk ?? ''), false),
     flush: () => consume('', true),
   };
+}
+
+// Chat-reply sampling for My GPU. The Cydonia-24B-v4.3 model card gives no
+// sampler numbers, so these are our own picks from llama.cpp's documented
+// options for the pinned build (b11870). That build rejects a negative
+// dry_penalty_last_n. DRY breaks up loops, so the plain repeat penalty is off.
+const MY_GPU_SAMPLING = {
+  min_p: 0.05,
+  top_p: 1,
+  top_k: 0,
+  repeat_penalty: 1,
+  dry_multiplier: 0.8,
+  dry_base: 1.75,
+  dry_allowed_length: 2,
+  dry_penalty_last_n: 4096,
+};
+const DEFAULT_TEMPERATURE = 0.6;
+const MY_GPU_TEMPERATURE = 0.8; // used while the slider is still on the site default
+
+function applyMyGpuChatOptions(body) {
+  Object.assign(body, MY_GPU_SAMPLING, { cache_prompt: true });
+  if ((settings.temperature ?? DEFAULT_TEMPERATURE) === DEFAULT_TEMPERATURE) body.temperature = MY_GPU_TEMPERATURE;
 }
 
 function applyReasoning(body, provider, model, enabled) {
@@ -2748,7 +2779,75 @@ function safeProviderErrorMessage(value, apiKey = '') {
   return message.trim().slice(0, 300);
 }
 
-function parseChatStreamLine(line, apiKey) {
+// The one place that turns a provider's failure into plain words. `message` must
+// already be redacted (safeProviderErrorMessage).
+function providerError(provider, status, code, message = '') {
+  const name = PROVIDER_NAMES[provider] || 'The AI provider';
+  code = code == null ? '' : String(code);
+  if (!status && /^[45]\d\d$/.test(code)) status = Number(code); // errors inside a stream
+  const said = `${code} ${message}`;
+  const zaiCode = provider === 'zai' && /^\d{4}$/.test(code) ? Number(code) : 0;
+  const quote = message ? ` ${name} says: ${message}` : '';
+  let text;
+  if (zaiCode === 1113) text = 'Z.ai needs a paid balance. Add money to your Z.ai account, then try again.';
+  else if (zaiCode === 1302) text = 'Z.ai got too many requests. Wait a moment and try again.';
+  else if (zaiCode === 1305) text = 'Z.ai is busy right now. Try again in a moment.';
+  else if (zaiCode === 1308 || zaiCode === 1310 || (zaiCode >= 1316 && zaiCode <= 1321)) text = `Z.ai usage limit reached.${quote}`;
+  else if (status === 402 || /insufficient[ _](?:balance|quota|credits?|funds)/i.test(said)) text = `${name} is out of money. Add credit to your ${name} account, then try again.`;
+  else if (status === 401 || /invalid[ _]api[ _]key|api key not valid|incorrect api key/i.test(said)) text = `${name} rejected your API key. Check it in Settings.`;
+  else if (status === 403) text = `${name} blocked the request (key restriction or region).${quote}`;
+  else if (status === 429) text = `${name} got too many requests. Wait a moment and try again.`;
+  else if (status === 404 || /model_not_found|no endpoints|unknown model|model not (?:found|exist)|model\b.{0,80}\bdoes not exist/i.test(said)) text = `${name} doesn't have that model for your key. Pick a different model in Settings.`;
+  else if (status === 413 || /context[ _]length|maximum context|available context/i.test(said)) text = `The chat got too long for this ${name} model. Clear or shorten it, then try again.`;
+  else if (status >= 500) text = `${name} is having server trouble (HTTP ${status}). Try again shortly.`;
+  else if (status) text = `${name}: HTTP ${status}${message ? ` — ${message}` : ''}`;
+  else text = message ? `${name}: ${message}` : `${name} returned an error in its response stream.`;
+
+  const error = friendlyFailure(text);
+  error.provider = provider;
+  error.status = status || null;
+  error.code = code;
+  error.providerMessage = message;
+  return error;
+}
+
+// Reads the usual error bodies: {error:{code,message}}, {error:"…"}, {message}, {detail}.
+function providerErrorFromBody(provider, status, body, apiKey) {
+  const data = (Array.isArray(body) ? body[0] : body) || {};
+  const detail = data.error && typeof data.error === 'object' ? data.error : data;
+  const message = [detail.message, data.error, data.message, data.detail].find(value => value && typeof value === 'string');
+  return providerError(provider, status, detail.code, safeProviderErrorMessage(message, apiKey));
+}
+
+async function providerErrorFromResponse(provider, response, apiKey) {
+  return providerErrorFromBody(provider, response.status, await response.json().catch(() => ({})), apiKey);
+}
+
+// Z.ai's "too many requests" (1302) and "busy" (1305) usually pass within
+// seconds, so those two are tried again. `onWait` gets the text to show while
+// waiting, then '' when the next try starts.
+const ZAI_RETRY_DELAYS_MS = [2000, 5000, 10000];
+
+async function withBusyRetries(provider, attempt, onWait) {
+  const total = ZAI_RETRY_DELAYS_MS.length;
+  for (let tries = 0; ; tries++) {
+    try {
+      return await attempt();
+    } catch (err) {
+      const busy = provider === 'zai' && (err?.code === '1302' || err?.code === '1305');
+      if (!busy || err.replyStarted) throw err;
+      if (tries >= total) {
+        err.message += ` I already tried ${total} more times.`;
+        throw err;
+      }
+      onWait(`${err.code === '1305' ? 'Z.ai is busy' : 'Z.ai got too many requests'}. Trying again (${tries + 1} of ${total})…`);
+      await new Promise(resolve => setTimeout(resolve, ZAI_RETRY_DELAYS_MS[tries]));
+      onWait('');
+    }
+  }
+}
+
+function parseChatStreamLine(line, apiKey, provider) {
   const trimmed = line.trim();
   if (!trimmed.startsWith('data:')) return null;
   const data = trimmed.slice(5).trim();
@@ -2761,13 +2860,7 @@ function parseChatStreamLine(line, apiKey) {
     return null;
   }
 
-  if (event.error) {
-    const message = safeProviderErrorMessage(
-      typeof event.error === 'string' ? event.error : event.error.message,
-      apiKey
-    );
-    throw new Error(message || 'The AI provider returned an error in its response stream.');
-  }
+  if (event.error) throw providerErrorFromBody(provider, 0, event, apiKey);
   const choice = event.choices?.[0];
   // Reasoning is a separate field (delta.reasoning, reasoning_content,
   // reasoning_details). Only the reply text is shown.
@@ -2790,7 +2883,8 @@ const CHAT_STREAM_IDLE_TIMEOUT_MS = 45000;
 function createChatStreamDeadline(controller, provider) {
   const slowStart = provider === 'nvidia';
   const firstContentMs = slowStart ? NVIDIA_FIRST_CONTENT_TIMEOUT_MS : FIRST_CHAT_CONTENT_TIMEOUT_MS;
-  const firstContentMessage = `No reply text arrived from the AI provider within ${slowStart ? '3 minutes' : '60 seconds'}. The stream may be stuck; check the provider status or try again.`;
+  const name = PROVIDER_NAMES[provider] || 'the AI provider';
+  const firstContentMessage = `No reply text arrived from ${name} within ${slowStart ? '3 minutes' : '60 seconds'}. The stream may be stuck; check the provider status or try again.`;
   let timeoutError = null;
   let firstContentTimer = null;
   let idleTimer = null;
@@ -2801,7 +2895,7 @@ function createChatStreamDeadline(controller, provider) {
   });
   const abortWithError = message => {
     if (controller.signal.aborted) return;
-    timeoutError = new Error(message);
+    timeoutError = friendlyFailure(message);
     controller.abort();
   };
 
@@ -2827,7 +2921,7 @@ function createChatStreamDeadline(controller, provider) {
     startIdleTimeout() {
       this.clearIdleTimeout();
       idleTimer = setTimeout(() => {
-        abortWithError('The AI response stream stopped sending data for 45 seconds. Try again or check the provider status.');
+        abortWithError(`The reply from ${name} stopped partway: no data for 45 seconds. Try again or check the provider status.`);
       }, CHAT_STREAM_IDLE_TIMEOUT_MS);
     },
     clearIdleTimeout() {
@@ -2844,6 +2938,89 @@ function createChatStreamDeadline(controller, provider) {
 // ─────────────────────────────────────────────
 // CHAT — STREAM AI RESPONSE
 // ─────────────────────────────────────────────
+// One try at a streamed chat reply. Every try gets its own fresh deadline.
+async function readChatReply(provider, apiKey, body, onText) {
+  const name = PROVIDER_NAMES[provider] || 'The AI provider';
+  const controller = new AbortController();
+  let reader = null;
+  let receivedContent = false;
+  let streamDone = false;
+  let secret = apiKey;
+  const deadline = createChatStreamDeadline(controller, provider);
+  let accumulated = '';
+  const visible = createVisibleStream();
+  try {
+    const target = await Promise.race([chatTarget(provider, apiKey), deadline.aborted]);
+    secret = target.apiKey;
+    const response = await Promise.race([fetchChat(target, {
+      method: 'POST',
+      headers: {
+        'Content-Type':  'application/json',
+        'Authorization': `Bearer ${target.apiKey}`,
+        'HTTP-Referer':  window.location.href,
+        'X-Title':       'Roleplay Chat',
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    }), deadline.aborted]);
+    if (!response.ok) throw await Promise.race([providerErrorFromResponse(provider, response, secret), deadline.aborted]);
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';           // holds an incomplete line across chunk reads
+
+    const handleLine = (line) => {
+      const event = parseChatStreamLine(line, secret, provider);
+      if (!event) return;
+      deadline.noteActivity();
+      if (event.done || event.finished) streamDone = true;
+      if (typeof event.content === 'string' && event.content) {
+        const text = visible.push(event.content);
+        if (!text) return;
+        accumulated += text;
+        if (!receivedContent) {
+          receivedContent = true;
+          deadline.receivedFirstContent();
+        }
+        onText(accumulated);
+      }
+    };
+
+    while (!streamDone) {
+      try {
+        const read = reader.read();
+        if (receivedContent) deadline.startIdleTimeout();
+        const result = await Promise.race([read, deadline.aborted]);
+        if (result.done) break;
+        buffer += decoder.decode(result.value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();    // keep the last, possibly-incomplete line
+        for (const line of lines) { handleLine(line); if (streamDone) break; }
+      } finally {
+        deadline.clearIdleTimeout();
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer && !streamDone) handleLine(buffer); // flush any trailing complete line
+    const tail = visible.flush();
+    if (tail) {
+      accumulated += tail;
+      onText(accumulated);
+    }
+    if (!accumulated.trim()) throw friendlyFailure(`${name} ended the response without any reply text. Try again.`);
+    if (!streamDone) throw friendlyFailure(`The connection to ${name} closed before the reply finished. Try again.`);
+    return accumulated;
+  } catch (err) {
+    if (receivedContent && err && typeof err === 'object') err.replyStarted = true;
+    throw err;
+  } finally {
+    deadline.cleanup();
+    if (reader) {
+      void reader.cancel().catch(() => {});
+      try { reader.releaseLock(); } catch {}
+    }
+  }
+}
+
 async function streamAIResponse(chat, character, usePersona, historyMessages = chat.messages) {
   if (!chat || (busyChat && busyChat !== chat)) return;
   busyChat = chat;
@@ -2887,101 +3064,29 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
 
   const provider = settings.provider || 'deepseek';
   const model = settings.model || getDefaultModel(provider);
-  const temp = settings.temperature ?? 0.6;
+  const temp = settings.temperature ?? DEFAULT_TEMPERATURE;
   const apiKey = settings.apiKey;
   const maxTokens = provider === 'groq' ? 500 : undefined;
 
   let saving = false;
   try {
+    // The rented GPU answers one request at a time, so let its summary finish first.
+    if (provider === 'mygpu') await waitForMemoryJob(chat.id);
     const messages = buildAPIMessages(chat, character, usePersona, historyMessages);
     const body = { model, temperature: temp, stream: true, messages };
     applyReasoning(body, provider, model, settings.thinkingEnabled ?? false);
+    if (provider === 'mygpu') applyMyGpuChatOptions(body);
     if (maxTokens) body.max_tokens = maxTokens;
-    const controller = new AbortController();
-    let reader = null;
-    let receivedContent = false;
-    let streamDone = false;
-    const deadline = createChatStreamDeadline(controller, provider);
-    let accumulated = '';
-    const visible = createVisibleStream();
-    try {
-      const target = await Promise.race([chatTarget(provider, apiKey), deadline.aborted]);
-      const response = await Promise.race([fetchChat(target, {
-        method: 'POST',
-        headers: {
-          'Content-Type':  'application/json',
-          'Authorization': `Bearer ${target.apiKey}`,
-          'HTTP-Referer':  window.location.href,
-          'X-Title':       'Roleplay Chat',
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      }), deadline.aborted]);
-      if (!response.ok) {
-        const err = await Promise.race([response.json().catch(() => ({})), deadline.aborted]);
-        const providerMessage = safeProviderErrorMessage(err?.error?.message || err?.message || err?.detail, apiKey);
-        const msg = response.status === 429
-          ? 'Rate limited. Wait a moment and try again.'
-          : `HTTP ${response.status}${providerMessage ? ` — ${providerMessage}` : ''}`;
-        const error = new Error(msg);
-        error.status = response.status;
-        error.providerMessage = providerMessage;
-        throw error;
-      }
-      reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';           // holds an incomplete line across chunk reads
-
-      const handleLine = (line) => {
-        const event = parseChatStreamLine(line, apiKey);
-        if (!event) return;
-        deadline.noteActivity();
-        if (event.done || event.finished) streamDone = true;
-        if (typeof event.content === 'string' && event.content) {
-          const text = visible.push(event.content);
-          if (!text) return;
-          accumulated += text;
-          if (!receivedContent) {
-            receivedContent = true;
-            deadline.receivedFirstContent();
-          }
-          queuePreview(accumulated);
-        }
-      };
-
-      while (!streamDone) {
-        try {
-          const read = reader.read();
-          if (receivedContent) deadline.startIdleTimeout();
-          const result = await Promise.race([read, deadline.aborted]);
-          if (result.done) break;
-          buffer += decoder.decode(result.value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop();    // keep the last, possibly-incomplete line
-          for (const line of lines) { handleLine(line); if (streamDone) break; }
-        } finally {
-          deadline.clearIdleTimeout();
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer && !streamDone) handleLine(buffer); // flush any trailing complete line
-      const tail = visible.flush();
-      if (tail) {
-        accumulated += tail;
-        queuePreview(accumulated);
-      }
-      if (!accumulated.trim()) throw new Error('The AI provider ended the response without any reply text.');
-      if (!streamDone) throw new Error('The AI connection closed before the reply finished. Please retry.');
-    } finally {
-      deadline.cleanup();
-      if (reader) {
-        void reader.cancel().catch(() => {});
-        try { reader.releaseLock(); } catch {}
-      }
-    }
+    const answer = await withBusyRetries(provider, () => readChatReply(provider, apiKey, body, queuePreview), note => {
+      chatRetryNote = note;
+      updateChatControls();
+    });
 
     const replaceHistory = historyMessages !== chat.messages;
-    const reply = { role: 'assistant', content: accumulated, timestamp: Date.now() };
+    const lastUserMessage = historyMessages.findLast(message => message.role === 'user')?.content;
+    const userName = (usePersona && settings.persona?.name) || 'User';
+    const content = cutEchoedLines(answer, fillPlaceholders(lastUserMessage, character, userName));
+    const reply = { role: 'assistant', content, timestamp: Date.now() };
     saving = true;
     await persistChatMessages(chat, [...historyMessages, reply], storyMemoryPatch(chat, historyMessages));
 
@@ -3008,17 +3113,176 @@ async function streamAIResponse(chat, character, usePersona, historyMessages = c
       provider,
       model,
       status: err.status || null,
+      code: err.code || null,
       detail: safeProviderErrorMessage(err.providerMessage || err.message, apiKey),
     });
-    toast(friendlyError(err), 'error', 6000);
+    toast(friendlyError(err, provider), 'error', 6000);
     return false;
   } finally {
+    chatRetryNote = '';
     clearTimeout(previewTimer);
     typingRow.remove();
     streamingRow = null;
     busyChat = null;
     updateChatControls();
   }
+}
+
+// ── Sentences: repeats left out of the prompt, echoes cut from replies ──
+// Only whole sentences of 4+ words and 18+ characters count, so short beats
+// like "He smiled." are never touched.
+const SENTENCE_ABBREVIATION = /(?:^|[\s"“‘'*(])(?:Mr|Mrs|Ms|Dr|St|Jr|Sr|Prof|Capt|Lt|Sgt|Mt|vs|e\.g|i\.e|a\.m|p\.m|[A-HJ-Z])\.$/;
+// "Are you okay?" Kael asks. — one sentence, though a capital follows the quote.
+const SPOKEN_BY = /^(?:\p{Lu}[\p{L}'’-]*\s+){1,3}(?:says?|said|asks?|asked|adds?|added|repl(?:y|ies|ied)|answer(?:s|ed)?|whisper(?:s|ed)?|murmur(?:s|ed)?|mutter(?:s|ed)?|mumble[sd]?|breathe[sd]?|repeat(?:s|ed)?|echo(?:es|ed)?|call(?:s|ed)?|shout(?:s|ed)?|yell(?:s|ed)?|growl(?:s|ed)?|tease[sd]?|continue[sd]?)(?!\p{L})/u;
+
+function isSentenceEnd(sentence, gap, rest) {
+  if (gap.includes('\n')) return true;
+  const end = /([.!?…]+)(["'”’*_)\]]*)$/.exec(sentence.slice(-16));
+  if (!end) {
+    // *A whole action* "Speech", or "Speech" *an action*
+    if (/^\**[^*]+[^*\s]\*+$/.test(sentence)) return /^["“*\p{Lu}]/u.test(rest);
+    return /^(?:"[^"]+"|“[^”]+”)$/.test(sentence) && rest[0] === '*';
+  }
+  if (/^\W*\d+\.$/.test(sentence) || SENTENCE_ABBREVIATION.test(sentence.slice(-16))) return false;
+  const lowercaseNext = /^\p{Ll}/u.test(rest);
+  if (/["'”’]/.test(end[2]) && (lowercaseNext || SPOKEN_BY.test(rest))) return false; // "Go." he said
+  return !(lowercaseNext && /\.\.|…/.test(end[1])); // "Well... maybe"
+}
+
+// Splits text into { text, gap } pieces, where gap is the whitespace after it.
+// Joining every text + gap gives back the original exactly.
+function splitSentences(text) {
+  const pieces = [];
+  const spaces = /\s+/g;
+  let from = 0;
+  let space;
+  while ((space = spaces.exec(text))) {
+    const next = space.index + space[0].length;
+    const sentence = text.slice(from, space.index);
+    if (next < text.length && !isSentenceEnd(sentence, space[0], text.slice(next, next + 80))) continue;
+    pieces.push({ text: sentence, gap: space[0] });
+    from = next;
+  }
+  if (from < text.length) pieces.push({ text: text.slice(from), gap: '' });
+  return pieces;
+}
+
+function normalizeSentence(text) {
+  return text.replace(/\*/g, '').replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/…/g, '...')
+    .replace(/\s+/g, ' ').toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+}
+
+function isLongEnoughToCompare(normalized) {
+  return normalized.length >= 18 && normalized.split(' ').length >= 4;
+}
+
+// Quote marks and asterisks that this piece opens without closing, or closes
+// without having opened.
+function looseMarkers(text) {
+  const open = [];
+  const close = [];
+  for (const match of text.matchAll(/\*+|["“”]/g)) {
+    const mark = match[0];
+    const before = text.slice(0, match.index);
+    const after = text.slice(match.index + mark.length);
+    if (/(?:^|\s)$/.test(before) && /^(?:\s|$)/.test(after)) continue; // a bullet or a *** break
+    const opens = mark === '“' || (mark !== '”' && /(?:^|[\s([—–-])[*"“]*$/.test(before) && /^[*"“]*[^\s*"“]/.test(after));
+    if (opens) { open.push(mark); continue; }
+    const at = open.lastIndexOf(mark === '”' ? '“' : mark);
+    if (at === -1) close.push(mark);
+    else open.splice(at, 1);
+  }
+  return { open, close };
+}
+
+// Joins the pieces again without the dropped ones. Paragraph breaks stay, and a
+// quote mark or asterisk that a kept piece still needs is kept.
+function joinWithout(pieces, dropped) {
+  let out = '';
+  let gap = '';
+  let pending = [];
+  pieces.forEach((piece, i) => {
+    if (!dropped.has(i)) {
+      out += gap + pending.filter(mark => !piece.text.startsWith(mark)).join('') + piece.text;
+      pending = [];
+      gap = piece.gap;
+      return;
+    }
+    const { open, close } = looseMarkers(piece.text);
+    for (const mark of close) {
+      const at = pending.lastIndexOf(mark === '”' ? '“' : mark);
+      if (at !== -1) pending.splice(at, 1);
+      else if (out) out += mark;
+    }
+    pending.push(...open);
+    const breaks = value => value.split('\n').length;
+    if (!out) gap = '';
+    else if (i === pieces.length - 1 || breaks(piece.gap) > breaks(gap)) gap = piece.gap;
+  });
+  return out + gap;
+}
+
+const hasWords = text => /[\p{L}\p{N}]/u.test(text);
+
+// For the outgoing copy only: leaves out bot sentences that an earlier bot
+// message in the list already had word for word. Each message depends only on
+// the ones before it, so adding a turn never changes what was sent earlier.
+function dropRepeatedSentences(messages) {
+  const seen = new Set();
+  return messages.map(message => {
+    if (message.role !== 'assistant' || !message.content) return message;
+    const pieces = splitSentences(message.content);
+    const keys = pieces.map(piece => normalizeSentence(piece.text));
+    const dropped = new Set();
+    keys.forEach((key, i) => { if (seen.has(key)) dropped.add(i); });
+    for (const key of keys) if (isLongEnoughToCompare(key)) seen.add(key);
+    if (!dropped.size) return message;
+    if (!pieces.some((piece, i) => !dropped.has(i) && hasWords(piece.text))) dropped.delete(Math.max(...dropped));
+    return { ...message, content: joinWithout(pieces, dropped) };
+  });
+}
+
+const sentenceWords = normalized => normalized.match(/[\p{L}\p{N}]+(?:['-][\p{L}\p{N}]+)*/gu) || [];
+
+// Cuts sentences from a new reply that quote the user's last message: a whole
+// line, speech, action or sentence of theirs, on its own or inside a longer
+// sentence. A reply with nothing to cut comes back unchanged.
+function cutEchoedLines(reply, lastUserMessage) {
+  const source = String(lastUserMessage || '');
+  if (!reply || !source.trim() || /^\s*[[(]OOC/i.test(source)) return reply;
+
+  const units = new Map(); // normalized -> may it span several sentences of the reply?
+  const addUnit = (text, spans) => {
+    const key = normalizeSentence(text);
+    if (isLongEnoughToCompare(key)) units.set(key, units.get(key) || spans);
+  };
+  for (const line of source.split('\n')) {
+    addUnit(line, splitSentences(line.trim()).length > 1);
+    const parts = [/"[^"]+"/g, /“[^”]+”/g, /\*+[^*]+\*+/g].flatMap(kind => line.match(kind) || []);
+    for (const part of [...parts, ...line.split(/\*+[^*]+\*+/)]) addUnit(part, splitSentences(part.trim()).length > 1);
+  }
+  for (const piece of splitSentences(source)) addUnit(piece.text, false);
+  if (!units.size) return reply;
+
+  const pieces = splitSentences(reply);
+  const words = []; // { word, piece } for the whole reply
+  pieces.forEach((piece, i) => {
+    for (const word of sentenceWords(normalizeSentence(piece.text))) words.push({ word, piece: i });
+  });
+  const dropped = new Set();
+  for (const [unit, spans] of units) {
+    const wanted = sentenceWords(unit);
+    for (let at = 0; at + wanted.length <= words.length; at++) {
+      if (!wanted.every((word, n) => words[at + n].word === word)) continue;
+      const first = words[at].piece;
+      const last = words[at + wanted.length - 1].piece;
+      if (first !== last && !spans) continue;
+      for (let i = first; i <= last; i++) dropped.add(i);
+    }
+  }
+  if (!dropped.size) return reply;
+  const result = joinWithout(pieces, dropped);
+  return hasWords(result) ? result : reply;
 }
 
 const DEFAULT_HISTORY_TOKENS = 56000;
@@ -3028,7 +3292,19 @@ const MEMORY_CHUNK_MIN = 12;
 const MEMORY_CHUNK_MAX = 24;
 const MEMORY_MSG_CHARS = 500;
 const MEMORY_STORE_CHARS = 4500;
-const memoryJobs = new Set();
+const memoryJobs = new Map(); // chat id -> promise of the running summary
+const MEMORY_WAIT_MS = 40000;
+
+// These two cache the start of the prompt, so their history keeps one starting
+// point between cuts instead of sliding by a message every turn. The value is
+// how many characters of old turns one summary request may fold in.
+const CACHED_PROMPT_FOLD_CHARS = { deepseek: 60000, mygpu: 24000 };
+const HISTORY_CUT_TO = 0.65;
+const HISTORY_USER_SLACK = 1.1;
+const HISTORY_MIN_TOKENS = 1000;
+const MEMORY_HEADING = '\n\nRolling story memory (condensed from earlier turns; treat it as established continuity, not as new dialogue):\n';
+const MEMORY_GAP_NOTE = '\n\nA few turns between this memory and the recent messages are still being folded in.';
+const heldMemory = new Map(); // chat id -> { start, caughtUp, text }: the memory text the prompt shows
 
 const SFW_WRITING_CRAFT = [
   'Writing craft:',
@@ -3089,7 +3365,9 @@ function storyMemoryPatch(chat, messages) {
   const source = chat.messages || [];
   const samePrefix = messages.length >= covered && messages.slice(0, covered).every((message, index) =>
     message?.content === source[index]?.content && message?.role === source[index]?.role);
-  return samePrefix ? null : { storyMemory: '', memoryThrough: 0 };
+  if (samePrefix) return null;
+  heldMemory.delete(chat.id);
+  return { storyMemory: '', memoryThrough: 0 };
 }
 
 function memoryCoversHistory(chat, historyMessages) {
@@ -3153,24 +3431,91 @@ async function requestStorySummary(prompt) {
     },
     body: JSON.stringify(body),
   });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(safeProviderErrorMessage(err?.error?.message || err?.message || err?.detail, apiKey) || `HTTP ${response.status}`);
-  }
+  if (!response.ok) throw await providerErrorFromResponse(provider, response, target.apiKey);
   const data = await response.json();
   const visible = createVisibleStream();
   const text = (visible.push(data.choices?.[0]?.message?.content || '') + visible.flush()).trim();
   return text.replace(/^```(?:\w+)?\s*/i, '').replace(/\s*```$/, '').trim().slice(0, MEMORY_STORE_CHARS);
 }
 
+// Where the kept history begins. Walks the whole chat: when the running total
+// goes over the budget, it cuts to about 65% at once and keeps that start until
+// it is over again. It depends only on the messages and the budget, so new
+// turns, a reload or a regenerated reply all land on the same start. Cuts
+// normally happen at a bot reply; the user's turn gets a little slack.
+function historyWindowStart(messages, tokenOf, budget) {
+  let start = 0;
+  let total = 0;
+  for (let i = 0; i < messages.length; i++) {
+    total += tokenOf(i);
+    if (total <= (messages[i].role === 'assistant' ? budget : budget * HISTORY_USER_SLACK)) continue;
+    while (total > budget * HISTORY_CUT_TO && start < i - 1) total -= tokenOf(start++);
+  }
+  return start;
+}
+
+function cachedHistoryStart(messages, contents, systemContent) {
+  const reserve = Math.ceil((MEMORY_STORE_CHARS + MEMORY_HEADING.length + MEMORY_GAP_NOTE.length) / 4);
+  const budget = Math.max(HISTORY_MIN_TOKENS, historyTokenLimit() - estimateTokens(systemContent) - reserve);
+  const tokens = contents.map(content => estimateTokens(content));
+  return historyWindowStart(messages, i => tokens[i], budget);
+}
+
+// The memory text for a prompt that starts at `start`. It stays word for word
+// the same until the start moves, except once: when the summary has caught up.
+// Returns '' when there is no memory to show.
+function heldMemoryText(chat, messages, start) {
+  const covers = memoryCoversHistory(chat, messages);
+  const caughtUp = covers && chat.memoryThrough >= start;
+  let held = heldMemory.get(chat.id);
+  if (!held || held.start !== start || (caughtUp && !held.caughtUp) || (held.text && !covers)) {
+    let text = '';
+    if (covers) {
+      text = MEMORY_HEADING + String(chat.storyMemory).trim().slice(0, MEMORY_STORE_CHARS);
+      if (!caughtUp) text += MEMORY_GAP_NOTE;
+    }
+    held = { start, caughtUp, text };
+    heldMemory.set(chat.id, held);
+  }
+  return held.text;
+}
+
+async function waitForMemoryJob(chatId) {
+  const job = memoryJobs.get(chatId);
+  if (!job) return;
+  let timer;
+  await Promise.race([job, new Promise(resolve => { timer = setTimeout(resolve, MEMORY_WAIT_MS); })]);
+  clearTimeout(timer);
+}
+
+function memoryLine(message, character, userName, resolveNames) {
+  const speaker = message.role === 'assistant' ? (character?.name || 'Character') : userName;
+  const content = resolveNames(message.content).replace(/\s+/g, ' ').trim();
+  const clipped = content.length > MEMORY_MSG_CHARS ? content.slice(0, MEMORY_MSG_CHARS).trimEnd() + '…' : content;
+  return `${speaker}: ${clipped}`;
+}
+
 async function maybeUpdateStoryMemory(chat, character, usePersona, { initialOnly = false } = {}) {
   if (!chat?.id || memoryJobs.has(chat.id) || !settings.apiKey) return;
   if (initialOnly && chat.storyMemory) return;
   const messages = chat.messages || [];
+  const { systemContent, userName, resolveNames } = baseSystemPrompt(character, usePersona);
+  const foldChars = CACHED_PROMPT_FOLD_CHARS[settings.provider || 'deepseek'];
+  if (foldChars) {
+    // Only turns that a cut has dropped, and all of them in one request if they fit.
+    const start = cachedHistoryStart(messages, messages.map(message => resolveNames(message.content)), systemContent);
+    let end = chat.memoryThrough || 0;
+    const lines = [];
+    for (let chars = 0; end < start; end++) {
+      const line = memoryLine(messages[end], character, userName, resolveNames);
+      chars += line.length + 1;
+      if (lines.length && chars > foldChars) break;
+      lines.push(line);
+    }
+    if (lines.length) await startMemoryJob(chat, messages, end, lines);
+    return;
+  }
   if (messages.length < MEMORY_CHUNK_MIN) return;
-  const persona = usePersona ? settings.persona : null;
-  const userName = persona?.name || 'User';
-  const resolveNames = text => fillPlaceholders(text, character, userName) || '';
   const budget = Math.max(800, historyTokenLimit() - 1500);
   let recentCount = 0;
   let remaining = budget;
@@ -3186,14 +3531,19 @@ async function maybeUpdateStoryMemory(chat, character, usePersona, { initialOnly
   const end = Math.min(rawStart, covered + MEMORY_CHUNK_MAX);
   if (end - covered < MEMORY_CHUNK_MIN) return;
 
-  memoryJobs.add(chat.id);
+  const lines = messages.slice(covered, end).map(message => memoryLine(message, character, userName, resolveNames));
+  await startMemoryJob(chat, messages, end, lines);
+}
+
+function startMemoryJob(chat, messages, end, lines) {
+  const job = foldStoryMemory(chat, messages, end, lines).finally(() => memoryJobs.delete(chat.id));
+  memoryJobs.set(chat.id, job);
+  return job;
+}
+
+async function foldStoryMemory(chat, messages, end, lines) {
+  const provider = settings.provider || 'deepseek';
   try {
-    const lines = messages.slice(covered, end).map(message => {
-      const speaker = message.role === 'assistant' ? (character?.name || 'Character') : userName;
-      const content = resolveNames(message.content).replace(/\s+/g, ' ').trim();
-      const clipped = content.length > MEMORY_MSG_CHARS ? content.slice(0, MEMORY_MSG_CHARS).trimEnd() + '…' : content;
-      return `${speaker}: ${clipped}`;
-    });
     const previous = (chat.storyMemory || '').trim() || '(none)';
     const prompt = [
       'Update the rolling story memory. Keep still-true facts from the previous memory and fold in the newly dropped turns.',
@@ -3210,13 +3560,13 @@ async function maybeUpdateStoryMemory(chat, character, usePersona, { initialOnly
     if (!updated) return;
     await persistStoryMemory(chat, end, updated, messages[end - 1].content);
   } catch (err) {
-    console.warn('Story memory update skipped', err?.message || err);
-  } finally {
-    memoryJobs.delete(chat.id);
+    console.warn('Story memory update skipped', friendlyError(err, provider));
   }
 }
 
-function buildAPIMessages(chat, character, usePersona, historyMessages = chat.messages) {
+// The system prompt before any story memory. Shared by the chat request and the
+// memory update so both work out the same history start.
+function baseSystemPrompt(character, usePersona) {
   const persona = usePersona ? settings.persona : null;
   const userName = persona?.name || 'User';
   const resolveNames = text => fillPlaceholders(text, character, userName) || '';
@@ -3238,7 +3588,35 @@ function buildAPIMessages(chat, character, usePersona, historyMessages = chat.me
     systemContent += '\n\nTreat [OOC: ...] or (OOC: ...) at the start of a user message or on its own line as a writer’s note. Answer it directly starting with [OOC]: and pause the scene until the next in-character turn.';
   }
 
+  return { systemContent, userName, resolveNames };
+}
+
+function earlierSceneExcerpt(messages, omitted, character, userName, resolveNames) {
+  const heading = '\n\nEarlier scene context (some intervening turns were omitted):';
+  const excerpts = messages.slice(0, Math.min(omitted, 2)).map(message => {
+    const content = resolveNames(message.content);
+    const excerpt = content.length > 720 ? content.slice(0, 720).trimEnd() + '…' : content;
+    const speaker = message.role === 'assistant' ? character.name : userName;
+    return `\n${speaker}: ${excerpt}`;
+  });
+  return heading + excerpts.join('');
+}
+
+function buildAPIMessages(chat, character, usePersona, historyMessages = chat.messages) {
+  const base = baseSystemPrompt(character, usePersona);
+  const { userName, resolveNames } = base;
+  let { systemContent } = base;
   const all = historyMessages || [];
+
+  if (CACHED_PROMPT_FOLD_CHARS[settings.provider || 'deepseek']) {
+    const contents = all.map(message => resolveNames(message.content));
+    const start = cachedHistoryStart(all, contents, systemContent);
+    if (start) systemContent += heldMemoryText(chat, all, start) || earlierSceneExcerpt(all, start, character, userName, resolveNames);
+    else heldMemory.delete(chat.id);
+    const kept = all.slice(start).map((message, i) => ({ role: message.role, content: contents[start + i] }));
+    return [{ role: 'system', content: systemContent }, ...dropRepeatedSentences(kept)];
+  }
+
   const limit = historyTokenLimit();
   const recentHistory = budget => {
     const recent = [];
@@ -3262,17 +3640,10 @@ function buildAPIMessages(chat, character, usePersona, historyMessages = chat.me
     if (memoryCoversHistory(chat, all)) {
       const memoryText = String(chat.storyMemory).trim().slice(0, MEMORY_STORE_CHARS);
       const gap = omitted - (chat.memoryThrough || 0);
-      earlier = `\n\nRolling story memory (condensed from earlier turns; treat it as established continuity, not as new dialogue):\n${memoryText}`;
-      if (gap > 0) earlier += '\n\nA few turns between this memory and the recent messages are still being folded in.';
+      earlier = MEMORY_HEADING + memoryText;
+      if (gap > 0) earlier += MEMORY_GAP_NOTE;
     } else {
-      const heading = '\n\nEarlier scene context (some intervening turns were omitted):';
-      const excerpts = all.slice(0, Math.min(omitted, 2)).map(message => {
-        const content = resolveNames(message.content);
-        const excerpt = content.length > 720 ? content.slice(0, 720).trimEnd() + '…' : content;
-        const speaker = message.role === 'assistant' ? character.name : userName;
-        return `\n${speaker}: ${excerpt}`;
-      });
-      earlier = heading + excerpts.join('');
+      earlier = earlierSceneExcerpt(all, omitted, character, userName, resolveNames);
     }
     const contextBudget = historyBudget - estimateTokens(earlier);
     const latestCost = estimateTokens(recent.at(-1).content);
@@ -3281,7 +3652,7 @@ function buildAPIMessages(chat, character, usePersona, historyMessages = chat.me
       recent = recentHistory(contextBudget);
       const covered = chat.memoryThrough || 0;
       if (memoryCoversHistory(chat, all) && all.length - recent.length > covered && !earlier.includes('still being folded in')) {
-        const note = '\n\nA few turns between this memory and the recent messages are still being folded in.';
+        const note = MEMORY_GAP_NOTE;
         const notedBudget = contextBudget - estimateTokens(note);
         if (notedBudget >= latestCost) {
           systemContent += note;
@@ -3291,14 +3662,16 @@ function buildAPIMessages(chat, character, usePersona, historyMessages = chat.me
     }
   }
 
-  return [{ role: 'system', content: systemContent }, ...recent];
+  return [{ role: 'system', content: systemContent }, ...dropRepeatedSentences(recent)];
 }
+
+let chatRetryNote = ''; // shown under the chat while a busy provider is retried
 
 function updateChatControls() {
   document.getElementById('send-btn').disabled = !!busyChat;
   document.getElementById('btn-clear-chat').disabled = !!busyChat;
   const status = document.getElementById('chat-status');
-  status.textContent = busyChat && busyChat !== currentChat ? 'Reply in progress in another chat' : '';
+  status.textContent = busyChat && busyChat !== currentChat ? 'Reply in progress in another chat' : (busyChat ? chatRetryNote : '');
   status.hidden = !status.textContent;
   document.getElementById('messages-container').classList.toggle('chat-busy', !!busyChat);
 }
@@ -4202,6 +4575,7 @@ async function processImportDesc() {
   const btn = document.getElementById('btn-process-import-desc');
   btn.disabled = true;
   btn.textContent = 'Generating…';
+  const provider = settings.provider || 'deepseek';
 
   try {
     const prompt = `You are a character creation assistant. Given the following description, extract and create a roleplay character. Return ONLY a valid JSON object with exactly these keys:
@@ -4214,45 +4588,43 @@ ${raw}
 
 Return ONLY the JSON object, no markdown, no explanation.`;
 
-    const target = await chatTarget(settings.provider || 'deepseek', settings.apiKey);
-    const response = await fetchChat(target, {
-      method: 'POST',
-      headers: {
-        'Content-Type':  'application/json',
-        'Authorization': `Bearer ${target.apiKey}`,
-        'HTTP-Referer':  window.location.href,
-        'X-Title':       'Roleplay Chat',
-      },
-      body: JSON.stringify((() => {
-        const provider = settings.provider || 'deepseek';
-        const model = settings.model || getDefaultModel(provider);
-        const body = {
-          model,
-          temperature: 0.7,
-          stream:      false,
-          messages:    [{ role: 'user', content: prompt }],
-        };
-        // Character JSON should be the reply itself, not a thinking trace.
-        applyReasoning(body, provider, model, false);
-        return body;
-      })()),
-    });
+    const model = settings.model || getDefaultModel(provider);
+    const body = {
+      model,
+      temperature: 0.7,
+      stream:      false,
+      messages:    [{ role: 'user', content: prompt }],
+    };
+    // Character JSON should be the reply itself, not a thinking trace.
+    applyReasoning(body, provider, model, false);
+    const data = await withBusyRetries(provider, async () => {
+      const target = await chatTarget(provider, settings.apiKey);
+      const response = await fetchChat(target, {
+        method: 'POST',
+        headers: {
+          'Content-Type':  'application/json',
+          'Authorization': `Bearer ${target.apiKey}`,
+          'HTTP-Referer':  window.location.href,
+          'X-Title':       'Roleplay Chat',
+        },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw await providerErrorFromResponse(provider, response, target.apiKey);
+      const result = await response.json();
+      if (result.error) throw providerErrorFromBody(provider, 0, result, target.apiKey);
+      return result;
+    }, note => { btn.textContent = note || 'Generating…'; });
 
-    if (!response.ok) {
-      const err = await response.json().catch(() => ({}));
-      throw new Error(safeProviderErrorMessage(err?.error?.message, settings.apiKey) || `HTTP ${response.status}`);
-    }
-
-    const data    = await response.json();
     const rawContent = data.choices?.[0]?.message?.content || '';
     const visible = createVisibleStream();
     const content = (visible.push(rawContent) + visible.flush()).trim();
 
     // Strip markdown code fences if model wrapped it
     const jsonStr = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-    const parsed  = JSON.parse(jsonStr);
+    let parsed = null;
+    try { parsed = JSON.parse(jsonStr); } catch { /* handled below */ }
 
-    if (!parsed.name || !parsed.personality) throw new Error('Could not extract character info. Try adding more detail to your description.');
+    if (!parsed?.name || !parsed.personality) throw friendlyFailure(`${PROVIDER_NAMES[provider] || 'The AI'} did not send back a usable character. Try again, or add more detail to your description.`);
 
     // Show review
     document.getElementById('review-name').value        = parsed.name        || '';
@@ -4268,7 +4640,7 @@ Return ONLY the JSON object, no markdown, no explanation.`;
     document.getElementById('btn-review-apply').focus({ preventScroll: true });
 
   } catch (err) {
-    toast(friendlyError(err), 'error', 6000);
+    toast(friendlyError(err, provider), 'error', 6000);
   }
 
   btn.disabled    = false;
@@ -4502,15 +4874,7 @@ async function streamRosieReply(config, bubble, cursor) {
     body: JSON.stringify(rosieRequestBody(config)),
   });
 
-  if (!response.ok) {
-    const errBody = await response.json().catch(() => ({}));
-    const msg = safeProviderErrorMessage(errBody?.error?.message || errBody?.message || errBody?.detail, config.apiKey) || `HTTP ${response.status}`;
-    const error = new Error(response.status === 401
-      ? 'API key rejected — open Settings and check your key is saved correctly.'
-      : msg);
-    error.status = response.status;
-    throw error;
-  }
+  if (!response.ok) throw await providerErrorFromResponse(config.provider, response, target.apiKey);
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -4527,7 +4891,7 @@ async function streamRosieReply(config, bubble, cursor) {
   };
 
   const handleLine = (line) => {
-    const event = parseChatStreamLine(line, config.apiKey);
+    const event = parseChatStreamLine(line, target.apiKey, config.provider);
     if (!event) return;
     if (event.done || event.finished) streamDone = true;
     if (typeof event.content !== 'string' || !event.content) return;
@@ -4549,6 +4913,9 @@ async function streamRosieReply(config, bubble, cursor) {
     if (buffer) handleLine(buffer);
     const tail = visible.flush();
     if (tail) accumulated += tail;
+  } catch (err) {
+    if (accumulated && err && typeof err === 'object') err.replyStarted = true;
+    throw err;
   } finally {
     void reader.cancel().catch(() => {});
     try { reader.releaseLock(); } catch { /* already released */ }
@@ -4596,12 +4963,17 @@ async function sendRosieMessage() {
 
   const attempts = [primary, ...rosieFallbackConfigs(primary)];
   let lastError = null;
+  let lastProvider = primary.provider;
+  const showNote = note => {
+    bubble.textContent = note;
+    bubble.appendChild(cursor);
+  };
   try {
     for (let i = 0; i < attempts.length; i++) {
       const config = attempts[i];
       try {
-        const accumulated = await streamRosieReply(config, bubble, cursor);
-        if (!accumulated.trim()) throw new Error('The AI provider ended the response without any reply text.');
+        const accumulated = await withBusyRetries(config.provider, () => streamRosieReply(config, bubble, cursor), showNote);
+        if (!accumulated.trim()) throw friendlyFailure(`${PROVIDER_NAMES[config.provider] || 'The AI provider'} ended the response without any reply text. Try again.`);
         bubble.textContent = accumulated;
         rosieHistory.push({ role: 'assistant', content: accumulated });
         if (i > 0) {
@@ -4612,13 +4984,13 @@ async function sendRosieMessage() {
         break;
       } catch (err) {
         lastError = err;
-        const retry = i < attempts.length - 1 && modelUnavailable(err.status, err.message);
+        lastProvider = config.provider;
+        const retry = i < attempts.length - 1 && modelUnavailable(err.status, `${err.message} ${err.providerMessage || ''}`);
         if (!retry) break;
-        bubble.textContent = '';
-        bubble.appendChild(cursor);
+        showNote('');
       }
     }
-    if (lastError) bubble.textContent = 'oops, something went wrong 😓 — ' + friendlyError(lastError);
+    if (lastError) bubble.textContent = 'oops, something went wrong 😓 — ' + friendlyError(lastError, lastProvider);
     try { await persistRosieHistory(); } catch { toast('Rosie replied, but the chat could not be saved.', 'error'); }
   } finally {
     rosieStreaming = false;
