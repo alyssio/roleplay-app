@@ -891,7 +891,7 @@ const PROVIDER_MODELS = {
     'moonshotai/kimi-k3.1-pro',
   ],
   zai: ['glm-5.3', 'glm-5.3-flash', 'glm-5.4'],
-  nvidia: ['deepseek-ai/deepseek-v4.1-flash'],
+  nvidia: ['moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3-flash'],
 };
 
 // Previously offered ids that the provider no longer serves. A saved pick
@@ -899,6 +899,7 @@ const PROVIDER_MODELS = {
 // else missing from the dropdown is a custom id and is left alone.
 const RETIRED_MODELS = {
   deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  nvidia: ['deepseek-ai/deepseek-v4.1-flash'], // NVIDIA ended it on 16 Nov 2026
   google: ['gemini-2.0-flash', 'gemini-2.0-flash-lite'],
   groq: [],
   openrouter: [
@@ -932,8 +933,11 @@ function reasoningInfo(provider, model) {
   if (provider === 'deepseek') return { kind: 'deepseek', canDisable: true };
   if (provider === 'zai') return { kind: 'zai', mandatory: true, onEffort: 'low' };
   if (provider === 'openrouter') return OPENROUTER_REASONING[model] || null;
-  // Custom NVIDIA ids from other makers may reject the switch, so only DeepSeek gets it.
-  if (provider === 'nvidia') return /^deepseek-ai\//i.test(model || '') ? { kind: 'nvidia', canDisable: true } : null;
+  if (provider === 'nvidia') {
+    if (PROVIDER_MODELS.nvidia.includes(model)) return { kind: 'nvidia', mandatory: true, onEffort: 'low' };
+    // Custom ids from other makers may reject the thinking switch, so only DeepSeek gets it.
+    return /^deepseek-ai\//i.test(model || '') ? { kind: 'nvidia', canDisable: true } : null;
+  }
   return null;
 }
 
@@ -1000,6 +1004,12 @@ function createVisibleStream() {
 
 function applyReasoning(body, provider, model, enabled) {
   const info = reasoningInfo(provider, model);
+  if (provider === 'nvidia') {
+    // NVIDIA cuts some models off at 1,024 tokens, thinking included, unless told otherwise.
+    body.max_tokens ??= info ? 16384 : 4096;
+    // Its Kimi endpoint takes no temperature and refuses fields it does not list.
+    if (model === 'moonshotai/kimi-k3.1-pro') delete body.temperature;
+  }
   if (!info) return;
   if (provider === 'zai') {
     body.thinking = { type: 'enabled' };
@@ -1010,6 +1020,10 @@ function applyReasoning(body, provider, model, enabled) {
     const on = !!enabled;
     body.thinking = { type: on ? 'enabled' : 'disabled' };
     if (on) body.reasoning_effort = 'high';
+    return;
+  }
+  if (provider === 'nvidia' && info.mandatory) {
+    body.reasoning_effort = info.onEffort;
     return;
   }
   if (provider === 'nvidia') {
@@ -1042,12 +1056,21 @@ const MODEL_LABELS = {
   'deepseek-v4-pro':                     'DeepSeek V4 Pro — smarter, pricier',
   'deepseek/deepseek-v4.1-flash-1017':   'DeepSeek V4.1 Flash (Oct 17) — cheap OpenRouter fallback',
   'z-ai/glm-5.3':                        'GLM 5.3 — primary OpenRouter model',
-  'deepseek-ai/deepseek-v4.1-flash':     'DeepSeek V4.1 Flash — on NVIDIA',
   'glm-5.3':                             'GLM 5.3',
   'glm-5.3-flash':                       'GLM 5.3 Flash',
   'glm-5.4':                             'GLM 5.4',
   'moonshotai/kimi-k3.1-pro':            'Kimi K3.1 Pro — premium, expensive',
 };
+
+// Kimi's usual label talks about OpenRouter pricing, so NVIDIA gets its own.
+const NVIDIA_MODEL_LABELS = {
+  'moonshotai/kimi-k3.1-pro': 'Kimi K3.1 Pro — strongest (recommended)',
+  'z-ai/glm-5.3-flash':       'GLM 5.3 Flash — lighter, faster',
+};
+
+function modelLabel(model, provider) {
+  return (provider === 'nvidia' && NVIDIA_MODEL_LABELS[model]) || MODEL_LABELS[model] || model;
+}
 
 function getEndpoint(provider = settings.provider || 'deepseek') {
   const cfg = PROVIDERS[provider] || PROVIDERS.deepseek;
@@ -1075,7 +1098,7 @@ function updateProviderUI(provider) {
   const current     = modelSelect.value;
 
   // Rebuild model options for this provider
-  modelSelect.innerHTML = models.map(m => `<option value="${m}">${MODEL_LABELS[m] || m}</option>`).join('')
+  modelSelect.innerHTML = models.map(m => `<option value="${m}">${modelLabel(m, provider)}</option>`).join('')
     + `<option value="custom">Custom…</option>`;
 
   // Restore selection if still valid
@@ -1244,7 +1267,7 @@ function updateRosieModelOptions() {
   const models = provider ? (PROVIDER_MODELS[provider] || []) : [];
   const recommended = provider === 'openrouter' ? 'Recommended — GLM 5.3' : 'Recommended';
   select.innerHTML = `<option value="">${escapeHtml(recommended)}</option>`
-    + models.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(MODEL_LABELS[m] || m)}</option>`).join('')
+    + models.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(modelLabel(m, provider))}</option>`).join('')
     + (provider ? '<option value="custom">Custom…</option>' : '');
   if ([...select.options].some(option => option.value === current)) select.value = current;
   else select.value = '';
@@ -4108,7 +4131,7 @@ function updateRosieSubtitle() {
   const el = document.getElementById('rosie-subtitle');
   if (!el) return;
   const cfg = getRosieConfig();
-  const label = (MODEL_LABELS[cfg.model] || cfg.model || '').split('—')[0].trim();
+  const label = (modelLabel(cfg.model, cfg.provider) || '').split('—')[0].trim();
   el.textContent = label ? `your RP helper · ${label}` : 'your RP helper';
 }
 
@@ -4327,7 +4350,7 @@ async function sendRosieMessage() {
         bubble.textContent = accumulated;
         rosieHistory.push({ role: 'assistant', content: accumulated });
         if (i > 0) {
-          const label = (MODEL_LABELS[config.model] || config.model).split('—')[0].trim();
+          const label = modelLabel(config.model, config.provider).split('—')[0].trim();
           toast(`That model isn’t available, so Rosie used ${label}.`, '', 5000);
         }
         lastError = null;
