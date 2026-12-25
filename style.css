@@ -718,6 +718,96 @@ button.char-row-name {
 .chat-header    { position: relative; z-index: 2; }
 .input-area     { position: relative; z-index: 2; }
 
+/* ---- starry sky ----
+   The default chat background. script.js puts .has-sky on #chat-screen when
+   the switch is on and there is no uploaded picture, draws the still stars
+   once, and adds .sky-live only while the chat is really on screen.
+   --sky-h is the tallest height seen, so the keyboard never moves the sky. */
+#chat-sky {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background-color: #3b3163;
+  background-image:
+    radial-gradient(ellipse 75% 26% at 8% 34%, rgba(130, 105, 200, 0.13), transparent),
+    radial-gradient(ellipse 80% 24% at 98% 66%, rgba(180, 140, 210, 0.1), transparent),
+    linear-gradient(to bottom, #080c20 0%, #0f1330 24%, #1a1b42 48%, #292453 72%, #3b3163 100%);
+  background-size: 100% var(--sky-h, 100%);
+  background-repeat: no-repeat;
+}
+.has-sky #chat-sky { display: block; }
+#chat-sky canvas { position: absolute; top: 0; left: 0; display: block; }
+
+.sky-twinkle {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: rgb(232, 226, 255);
+  box-shadow: 0 0 5px 1px rgba(200, 185, 255, 0.45);
+  opacity: 0.6;
+  animation: sky-twinkle 6s ease-in-out infinite;
+  animation-play-state: paused;
+}
+/* same star shape as the ones by the message box */
+.sky-twinkle--spark {
+  width: auto;
+  height: auto;
+  background: none;
+  box-shadow: none;
+  color: rgb(220, 210, 255);
+  font-size: 8px;
+  line-height: 1;
+}
+@keyframes sky-twinkle { 0%, 100% { opacity: 0.85; } 50% { opacity: 0.2; } }
+
+.sky-shoot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 70px;
+  height: 1.5px;
+  border-radius: 2px;
+  background: linear-gradient(to right, transparent, rgba(236, 230, 255, 0.9));
+  transform-origin: 0 50%;
+  opacity: 0;
+}
+.sky-live .sky-twinkle { animation-play-state: running; }
+.sky-live .sky-shoot.go { animation: sky-shoot 1.3s ease-out; }
+@keyframes sky-shoot {
+  0%   { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--a)) translateX(0); }
+  55%  { opacity: 0.6; }
+  100% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--a)) translateX(var(--d)); }
+}
+
+/* small text outside the bubbles, a little lighter than on plain black */
+.has-sky .msg-time,
+.has-sky #chat-status { color: #b9b5d0; text-shadow: 0 0 3px rgba(10, 12, 32, 0.8); }
+/* these reds are see-through on plain black; here the same shade, but solid */
+.has-sky .msg-action-btn.danger:hover { background: #2a1515; }
+.has-sky .msg-action-btn.armed { background: #311717; }
+/* the sky runs on behind the message box */
+.has-sky .input-frame {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.has-sky .input-area { background: rgba(20, 18, 30, 0.94); }
+/* wide screens: messages fade out at the box (phones already do this) */
+@media (min-width: 601px) {
+  .has-sky .messages-container {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sky-twinkle { animation: none; }
+  .sky-shoot { display: none; }
+}
+
 /* ---- chat bg settings thumbnail ---- */
 .chat-bg-thumb {
   width: 52px;

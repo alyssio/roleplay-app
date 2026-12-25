@@ -181,6 +181,7 @@
   <!-- ===== CHAT SCREEN ===== -->
   <div id="chat-screen" class="screen" inert>
     <div id="chat-bg-layer"></div>
+    <div id="chat-sky" aria-hidden="true"></div>
     <header class="chat-header">
       <button class="icon-btn" id="btn-back" title="Back to characters">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
@@ -434,6 +435,16 @@
           <label for="chat-bg-blur">Blur <span id="chat-bg-blur-display">4px</span></label>
           <input type="range" id="chat-bg-blur" min="0" max="20" step="1" value="4" />
           <p class="field-hint">Softens the picture so text stays readable.</p>
+        </div>
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="starry-sky" checked />
+            <span class="checkbox-custom"></span>
+            <span class="checkbox-text">
+              Starry sky
+              <span class="checkbox-hint">A calm night sky behind your chats. Your own picture replaces it.</span>
+            </span>
+          </label>
         </div>
       </details>
 

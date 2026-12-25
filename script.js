@@ -452,6 +452,7 @@ function showScreen(id) {
     screen.classList.toggle('active', screen.id === id);
   });
   syncPageInert();
+  syncSkyMotion();
 }
 
 // Keep the page behind a modal out of the tab order. Settings already did
@@ -1586,6 +1587,8 @@ function populateSettingsForm() {
   const chatBgBlur = settings.chatBg?.blur ?? 4;
   document.getElementById('chat-bg-blur').value = chatBgBlur;
   document.getElementById('chat-bg-blur-display').textContent = `${chatBgBlur}px`;
+  const skySwitch = document.getElementById('starry-sky');
+  if (skySwitch) skySwitch.checked = settings.starrySky !== false;
   updateChatBgThumb();
   applyChatBg();
   populateRosieForm();
@@ -2334,12 +2337,193 @@ function applyChatBg() {
     layer.style.opacity = '0';
     layer.style.filter = '';
   }
+  applyStarrySky();
 }
 
 function updateChatBgThumb() {
   const el = document.getElementById('chat-bg-thumb');
   if (!el) return;
   el.style.backgroundImage = safeCssImage(settings.chatBg?.data);
+}
+
+// ── Starry sky ──
+// The default chat background. The still stars are drawn once on a canvas.
+// Only a few twinkles and a rare shooting star move, all in CSS, and only
+// while the chat is on screen. settings.starrySky is missing on older saves,
+// which means on.
+const skyReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let skyWidth = 0;
+let skyHeight = 0;      // tallest height drawn so far at this width
+let skyResizeTimer = null;
+let skyShootTimer = null;
+
+// left %, top %, seconds per twinkle, "spark" = the little four-point star
+const SKY_TWINKLES = [
+  [5, 13, 6.5], [92, 11.5, 5, 'spark'], [97, 35, 8], [2.5, 43, 5.5, 'spark'],
+  [94.5, 58, 7], [4, 71, 9], [95, 80, 4.5, 'spark'], [30, 10, 8.5],
+];
+
+function applyStarrySky() {
+  const screen = document.getElementById('chat-screen');
+  if (!screen) return;
+  const on = settings.starrySky !== false && !safeCssImage(settings.chatBg?.data);
+  screen.classList.toggle('has-sky', on);
+  if (on) fitSky();
+  syncSkyMotion();
+}
+
+// Draw only when the width changes or the screen gets taller. A keyboard
+// opening makes it shorter, and then the sky must stay put.
+function fitSky() {
+  const sky = document.getElementById('chat-sky');
+  if (!sky || !sky.clientWidth || !sky.clientHeight) return;
+  const width = sky.clientWidth;
+  const height = sky.clientHeight;
+  if (width === skyWidth && height <= skyHeight) return;
+  skyWidth = width;
+  skyHeight = height;
+  sky.style.setProperty('--sky-h', `${height}px`);
+  buildSky(sky);
+  drawSkyStars(sky.querySelector('canvas'), width, height);
+}
+
+function buildSky(sky) {
+  if (sky.firstChild) return;
+  sky.appendChild(document.createElement('canvas'));
+  SKY_TWINKLES.forEach(([left, top, seconds, shape], i) => {
+    const star = document.createElement('div');
+    star.className = 'sky-twinkle';
+    if (shape === 'spark') {
+      star.classList.add('sky-twinkle--spark');
+      star.textContent = '\u2726';
+    }
+    star.style.left = `${left}%`;
+    star.style.top = `calc(var(--sky-h, 100%) * ${top / 100})`;
+    star.style.animationDuration = `${seconds}s`;
+    star.style.animationDelay = `${-i * 1.7}s`;
+    sky.appendChild(star);
+  });
+  const shoot = document.createElement('div');
+  shoot.className = 'sky-shoot';
+  shoot.addEventListener('animationend', () => {
+    shoot.classList.remove('go');
+    planShootingStar(45, 110);
+  });
+  sky.appendChild(shoot);
+}
+
+function drawSkyStars(canvas, width, height) {
+  const ctx = canvas?.getContext('2d');
+  if (!ctx) return;
+  // sharp on phones, but never a huge canvas on a big monitor
+  const scale = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(9e6 / (width * height)));
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  ctx.scale(canvas.width / width, canvas.height / height);
+
+  // Same seed, same sky every time
+  let seed = 20261;
+  const rand = () => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  // Loose grid, about one star per cell, filled row by row from the top so a
+  // taller screen only adds stars at the bottom.
+  const columns = Math.max(1, Math.round(width / Math.min(160, Math.max(63, width / 24))));
+  const cell = width / columns;
+  const edge = Math.min(240, Math.max(90, width * 0.22));
+  for (let row = 0; row * cell < height; row++) {
+    for (let col = 0; col < columns; col++) {
+      const pick = rand();
+      const count = pick < 0.22 ? 0 : pick < 0.78 ? 1 : 2;
+      for (let i = 0; i < count; i++) {
+        const x = (col + rand()) * cell;
+        const y = (row + rand()) * cell;
+        const size = rand();
+        const light = rand();
+        const tint = rand();
+        // 1 at the sides, 0 in the middle where the messages are
+        const near = Math.max(0, 1 - Math.min(x, width - x) / edge);
+        const side = near * near * (3 - 2 * near);
+        const top = Math.max(0, 1 - y / (height * 0.3));
+        const box = y > height - 130 ? 0.25 : 0;
+        const place = Math.min(1, 0.26 + 0.74 * side + Math.max(0.3 * top, box));
+        const alpha = (0.3 + 0.65 * light) * place;
+        const color = tint < 0.05 ? '255,226,184' : tint < 0.5 ? '220,210,255' : '255,255,255';
+        let radius = 0.4 + size * size * 0.95;
+        if (size > 0.84 && side > 0.3) {
+          radius = 1.6;
+          const glow = ctx.createRadialGradient(x, y, 0, x, y, 7);
+          glow.addColorStop(0, `rgba(${color},${alpha * 0.4})`);
+          glow.addColorStop(1, `rgba(${color},0)`);
+          ctx.fillStyle = glow;
+          ctx.fillRect(x - 7, y - 7, 14, 14);
+        }
+        ctx.fillStyle = `rgba(${color},${alpha})`;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+}
+
+// Runs the moving parts only when someone can see them
+function syncSkyMotion() {
+  const screen = document.getElementById('chat-screen');
+  const sky = document.getElementById('chat-sky');
+  if (!screen || !sky) return;
+  const live = !document.hidden && !skyReducedMotion.matches &&
+    screen.classList.contains('active') && screen.classList.contains('has-sky');
+  if (live === sky.classList.contains('sky-live')) return;
+  sky.classList.toggle('sky-live', live);
+  clearTimeout(skyShootTimer);
+  skyShootTimer = null;
+  sky.querySelector('.sky-shoot')?.classList.remove('go');
+  if (live) planShootingStar(20, 40);
+}
+
+function planShootingStar(minSeconds, maxSeconds) {
+  clearTimeout(skyShootTimer);
+  skyShootTimer = setTimeout(shootStar, (minSeconds + Math.random() * (maxSeconds - minSeconds)) * 1000);
+}
+
+// Starts faint toward the middle and is brightest near the edge it leaves by
+function shootStar() {
+  skyShootTimer = null;
+  const sky = document.getElementById('chat-sky');
+  const shoot = sky?.querySelector('.sky-shoot');
+  if (!shoot || !sky.classList.contains('sky-live')) return;
+  const toRight = Math.random() < 0.5;
+  const distance = Math.min(300, Math.max(120, skyWidth * 0.32));
+  const slope = 16 + Math.random() * 14;
+  shoot.style.setProperty('--x', `${toRight ? skyWidth - distance : distance}px`);
+  shoot.style.setProperty('--y', `${70 + Math.random() * skyHeight * 0.16}px`);
+  shoot.style.setProperty('--a', `${toRight ? slope : 180 - slope}deg`);
+  shoot.style.setProperty('--d', `${distance - 40}px`);
+  shoot.classList.add('go');
+}
+
+function setupStarrySky() {
+  document.getElementById('starry-sky')?.addEventListener('change', (e) => {
+    settings.starrySky = e.target.checked;
+    applyStarrySky();
+    scheduleAutoSave();
+  });
+  document.addEventListener('visibilitychange', syncSkyMotion);
+  skyReducedMotion.addEventListener?.('change', syncSkyMotion);
+  const onResize = () => {
+    clearTimeout(skyResizeTimer);
+    skyResizeTimer = setTimeout(fitSky, 200);
+  };
+  const sky = document.getElementById('chat-sky');
+  if (sky && 'ResizeObserver' in window) new ResizeObserver(onResize).observe(sky);
+  else window.addEventListener('resize', onResize);
 }
 
 // ─────────────────────────────────────────────
@@ -3814,6 +3998,8 @@ async function init() {
     applyChatBg();
     scheduleAutoSave();
   });
+
+  setupStarrySky();
 
   // Export / Import (settings panel + header shortcuts)
   document.getElementById('btn-export-chars').addEventListener('click', exportData);
