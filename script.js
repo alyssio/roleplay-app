@@ -5654,33 +5654,63 @@ let browseNsfw    = true;
 let browseRun     = 0;     // goes up with every load, so a late answer can be ignored
 let browseHasMore = false;
 let browseNodes   = [];
-let browseMerger     = null;  // per-tag Chub searches for the empty-search view
-let browseMergerNsfw = null;
-let browseMerged     = [];    // characters merged so far, in rating order
+let browseSet     = null;  // results of the current search (see newBrowseSet)
+const browseEmptySets = new Map(); // empty search, by NSFW on/off: one order per visit
 
 let dailyPage        = 1;
 let dailyHasMore     = false;
 let dailyLoading     = false;
-let seenDiscoverPaths = new Set(); // accumulates across pages so bots never repeat
 
-// Discover pages are slices of one filtered, de-duplicated pool (in Chub's
-// most-ratings-first order (Chub field ratingCount), J.AI interleaved), so every page except the last is full
-// and going back always shows the same cards.
+// Discover pages are slices of one filtered, de-duplicated pool (a new shuffle
+// every visit, see makeFreshFeed, with J.AI interleaved), so every page except
+// the last is full and going back always shows the same cards.
 // ▼▼ Cards shown per Discover page. Change this number to show more or fewer. ▼▼
 const DISCOVER_PAGE_SIZE   = 6;
 const DISCOVER_MAX_FETCHES = 20; // Chub requests allowed per page load
 let discoverPool     = [];
-let discoverMerger   = null;  // per-tag Chub searches feeding the pool
+let discoverFeed     = null;  // shuffled Chub characters feeding the pool
 let discoverChubDone = false; // Chub has no more results
 let discoverJaiQueue = null;  // J.AI cards not yet merged into the pool
+let discoverJaiOld   = [];    // J.AI cards from earlier visits, only used at the very end
+
+// Who was shown lately, saved in this browser so the next visit brings others
+const SHOWN_KEY   = 'recently-shown';
+const SHOWN_LIMIT = 300;
+let shownBefore = new Set();     // from earlier visits; fixed for this visit
+const discoverShown = new Set(); // on a Discover page or picked there, this visit
+const surprisePicked = new Set(); // picked by either Surprise me, this visit
+
+function loadShown() {
+  try {
+    const list = JSON.parse(localStorage.getItem(SHOWN_KEY) || '[]');
+    return Array.isArray(list) ? list.filter(id => typeof id === 'string') : [];
+  } catch { return []; }
+}
+function rememberShown(paths) {
+  const list = [...loadShown().filter(id => !paths.includes(id)), ...paths].slice(-SHOWN_LIMIT);
+  try { localStorage.setItem(SHOWN_KEY, JSON.stringify(list)); } catch { /* storage full */ }
+}
+
+function shuffled(list) {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) {
+    const k = Math.floor(Math.random() * (i + 1));
+    [out[i], out[k]] = [out[k], out[i]];
+  }
+  return out;
+}
 
 // Chub only returns characters that have EVERY tag in a `tags` list, so
 // "has ANY of these tags" is done by searching each tag on its own and
-// merging the results in rating order (see makeChubTagMerger).
+// mixing the results (see makeFreshFeed).
 const CHUB_MLM_TAGS       = ['gay', 'yaoi', 'bl', 'mlm', 'bara', 'male', 'm/m', 'boys love', 'gay nsfw', 'gay sex', 'slash'];
 const CHUB_FALLBACK_TAGS  = ['male']; // only shown once every other tag's characters have been shown
 const CHUB_EXCLUDE_TAGS   = 'female,lesbian,yuri,futanari,futa,girl,woman,catgirl,shemale,sissy,femboy,straight,hetero,wlw,sapphic';
 const CHUB_TAG_FETCH_SIZE = 40; // characters requested per tag per request
+const CHUB_MAIN_TAGS      = 4;  // the first tags in the list are the big ones; mix them in first
+const CHUB_START_PAGES    = 8;  // big tags start on a random page up to this one (most ratings first)
+const CHUB_SMALL_PAGES    = 3;  // the same for the other tags, which have fewer pages
+const CHUB_NEW_EVERY      = 6;  // about one in this many is a recently made character
 
 let _jaiCache   = null;
 let _jaiCacheAt = 0;
@@ -5777,74 +5807,132 @@ async function chubFetch(path) {
   }
 }
 
-// Merges one Chub search per tag in CHUB_MLM_TAGS into a single stream, each
-// character once: first everything from the gay/mlm tags (most ratings first),
-// then the CHUB_FALLBACK_TAGS (most ratings first). A tag's next page is only
-// downloaded when that tag has no characters left waiting to be merged.
-function makeChubTagMerger(baseParams, seen = new Set()) {
-  const cursors = CHUB_MLM_TAGS.map(tag => ({ tag, tier: CHUB_FALLBACK_TAGS.includes(tag) ? 1 : 0, page: 0, done: false, fails: 0, retryAt: 0, queue: [] }));
-  const merger = {
+// One Chub search (tag + sort) read page by page: from a random page to the last
+// one, then the pages before it. An empty first page means the search has fewer
+// pages, so it tries earlier ones.
+function makePageWalker(tag, sort, startPages) {
+  const start = 1 + Math.floor(Math.random() * startPages);
+  return { tag, sort, page: start, start, end: Infinity, back: false, found: false, done: false, fails: 0, retryAt: 0, loads: 0 };
+}
+function advanceWalker(w, count) {
+  w.loads++;
+  w.fails = 0;
+  if (!count) w.end = Math.min(w.end, w.page);
+  else if (count < CHUB_TAG_FETCH_SIZE) w.end = Math.min(w.end, w.page + 1); // short page = last page
+  if (!count && !w.found) {
+    w.page = w.start = Math.floor(w.page / 2);
+  } else {
+    w.found = true;
+    w.page += w.back ? -1 : 1;
+    if (!w.back && w.page >= w.end) {
+      w.back = true;
+      w.page = w.start - 1;
+    }
+  }
+  if (w.page < 1) w.done = true;
+}
+
+// Chub characters in a new order every time one of these is made: a few tag
+// searches from random pages, shuffled together. Each character comes once.
+// The less-rated part of a batch, and anyone from earlier visits, only come
+// after everything else.
+function makeFreshFeed(baseParams) {
+  const main  = shuffled(CHUB_MLM_TAGS.filter(t => !CHUB_FALLBACK_TAGS.includes(t)).slice(0, CHUB_MAIN_TAGS));
+  const small = shuffled(CHUB_MLM_TAGS.filter(t => !CHUB_FALLBACK_TAGS.includes(t)).slice(CHUB_MAIN_TAGS));
+  const order = [main.shift(), main.shift()];
+  while (main.length || small.length) order.push(...small.splice(0, 1), ...main.splice(0, 1));
+  const bigTags  = CHUB_MLM_TAGS.slice(0, CHUB_MAIN_TAGS);
+  const walkers  = order.filter(Boolean).map(tag =>
+    makePageWalker(tag, 'rating_count', bigTags.includes(tag) ? CHUB_START_PAGES : CHUB_SMALL_PAGES));
+  const fallback = CHUB_FALLBACK_TAGS.map(tag => makePageWalker(tag, 'rating_count', CHUB_START_PAGES));
+  const newest   = makePageWalker(CHUB_MLM_TAGS[0], 'created_at', 3);
+  const seen = new Set();
+  let fresh = [];      // ready to hand out, shuffled
+  let recent = [];     // recently made characters, shuffled
+  const reserve = [];  // the less-rated part of each batch
+  const old = [];      // shown on earlier visits
+  let rounds = 0;
+  let given = 0;
+  const newSlot = 1 + Math.floor(Math.random() * (CHUB_NEW_EVERY - 1));
+
+  const sorted = nodes => nodes.filter(node => {
+    if (!node?.fullPath || seen.has(node.fullPath)) return false; // same character under another tag
+    seen.add(node.fullPath);
+    if (!shownBefore.has(node.fullPath)) return true;
+    old.push(node);
+    return false;
+  });
+  // Trust "newest" only if the dates really come back newest first
+  const newestFirst = nodes => {
+    const dates = nodes.map(node => Date.parse(node.createdAt));
+    return dates.length > 1 && dates.every((d, i) => d && (!i || d <= dates[i - 1])) && dates[0] > dates[dates.length - 1];
+  };
+
+  const feed = {
     error: null,
-    get done() { return cursors.every(c => c.done && !c.queue.length); },
-    // Next unseen character, or null when Chub is out of results or the
-    // request budget ({ left: n }) is used up. Tags are fetched two at a
-    // time so one shared proxy IP is less likely to be rate-limited, and a
-    // failed tag no longer throws away the tags that succeeded.
-    async next(budget) {
-      const ready = c => !c.done && !c.queue.length && !(c.retryAt > Date.now());
-      for (;;) {
-        // Work on the first tier that still has characters to give
-        const live = cursors.filter(c => !c.done || c.queue.length);
-        if (!live.length) return null;
-        const tier   = Math.min(...live.map(c => c.tier));
-        const active = live.filter(c => c.tier === tier);
-        const empty  = active.filter(ready);
-        if (empty.length && budget.left > 0) {
-          const batch = empty.slice(0, Math.min(2, budget.left));
-          budget.left -= batch.length;
-          const results = await Promise.allSettled(batch.map(c => chubFetch(`/search?${new URLSearchParams({
-            ...baseParams,
-            page:         c.page + 1,
-            page_size:    CHUB_TAG_FETCH_SIZE,
-            sort:         'rating_count',
-            tags:         c.tag,
-            exclude_tags: CHUB_EXCLUDE_TAGS,
-          })}`)));
-          results.forEach((r, i) => {
-            const c = batch[i];
-            if (r.status === 'rejected') {
-              merger.error = r.reason;
-              c.retryAt = Date.now() + 4000;
-              if (++c.fails >= 3) c.done = true; // give up on a tag that keeps failing
-              return;
-            }
-            const inner = r.value.data || r.value;
-            const nodes = inner.nodes || inner.results || [];
-            c.page++;
-            c.fails = 0;
-            c.queue.push(...nodes);
-            if (nodes.length < CHUB_TAG_FETCH_SIZE) c.done = true; // short page = last page
-          });
-          if (active.some(ready) && budget.left > 0) {
-            await new Promise(resolve => setTimeout(resolve, 250));
-            continue;
-          }
+    get searching() { return [...walkers, ...fallback].some(w => !w.done); },
+    get done() { return !feed.searching && !fresh.length && !recent.length && !reserve.length && !old.length; },
+
+    // Loads the next searches, two at a time so Chub is less likely to
+    // rate-limit, and shuffles them in. False when there is nothing to load now.
+    async load(budget) {
+      const ready = w => !w.done && !(w.retryAt > Date.now());
+      const tier  = walkers.some(w => !w.done) ? walkers : fallback;
+      const queue = tier.filter(ready).sort((a, b) => a.loads - b.loads); // stable: keeps the mix
+      if (!queue.length || budget.left <= 0) return false;
+      const batch = queue.slice(0, 2);
+      if (rounds && recent.length < 3 && ready(newest)) batch.splice(1, 1, newest);
+      batch.splice(Math.max(1, budget.left));
+      budget.left -= batch.length;
+      if (rounds++) await new Promise(resolve => setTimeout(resolve, 250));
+      const results = await Promise.allSettled(batch.map(w => chubFetch(`/search?${new URLSearchParams({
+        ...baseParams,
+        page:         w.page,
+        page_size:    CHUB_TAG_FETCH_SIZE,
+        sort:         w.sort,
+        tags:         w.tag,
+        exclude_tags: CHUB_EXCLUDE_TAGS,
+      })}`)));
+      let rated = [];
+      let answered = false;
+      results.forEach((result, i) => {
+        const w = batch[i];
+        if (result.status === 'rejected') {
+          if (w === newest) { w.done = true; return; } // an extra: never worth a retry
+          feed.error = result.reason;
+          w.retryAt = Date.now() + 4000;
+          if (++w.fails >= 3) w.done = true; // give up on a tag that keeps failing
+          return;
         }
-        // Highest-rated character among tags that returned results. A tag that
-        // failed this round is skipped instead of discarding the others.
-        let best = null;
-        for (const c of active) {
-          if (c.queue.length && (!best || (c.queue[0].ratingCount || 0) > (best.queue[0].ratingCount || 0))) best = c;
-        }
-        if (!best) return null;
-        const node = best.queue.shift();
-        if (seen.has(node.fullPath)) continue; // same character under another tag
-        seen.add(node.fullPath);
-        return node;
+        const inner = result.value.data || result.value;
+        const nodes = inner.nodes || inner.results || [];
+        answered = true;
+        advanceWalker(w, nodes.length);
+        if (w !== newest) rated.push(...sorted(nodes));
+        else if (newestFirst(nodes)) recent = shuffled([...recent, ...sorted(nodes)]);
+        else if (nodes.length) w.done = true;
+      });
+      if (answered) feed.error = null;
+      if (rated.length >= 12) {
+        rated.sort((a, b) => (b.ratingCount || 0) - (a.ratingCount || 0));
+        reserve.push(...rated.splice(Math.ceil(rated.length * 2 / 3)));
       }
+      fresh = shuffled([...fresh, ...rated]);
+      return true;
+    },
+
+    // Next character, or null when Chub is out of results or the request
+    // budget ({ left: n }) is used up.
+    async next(budget) {
+      while ((rounds < 2 || !fresh.length) && await feed.load(budget));
+      if (recent.length && (given % CHUB_NEW_EVERY === newSlot || !fresh.length)) { given++; return recent.pop(); }
+      if (fresh.length) { given++; return fresh.pop(); }
+      // Nobody new left, or Chub is not answering: better a repeat than nothing
+      if (!feed.searching || feed.error) return reserve.shift() || old.shift() || null;
+      return null;
     },
   };
-  return merger;
+  return feed;
 }
 
 function openBrowse() {
@@ -5885,11 +5973,90 @@ async function browseSearch() {
   const query = document.getElementById('browse-search-input').value.trim();
   const nsfw  = document.getElementById('browse-nsfw')?.checked ?? true;
   if (browseLoading && query === browseQuery && nsfw === browseNsfw && browsePage === 1) return;
-  browseQuery  = query;
-  browseNsfw   = nsfw;
-  browsePage   = 1;
-  browseMerger = null; // new search = fresh tag results
+  browseQuery = query;
+  browseNsfw  = nsfw;
+  browsePage  = 1;
+  browseSet   = (!query && browseEmptySets.get(nsfw)) || newBrowseSet(query, nsfw);
+  if (!query) browseEmptySets.set(nsfw, browseSet);
   await loadBrowsePage();
+}
+
+// Everything loaded for one search. Pages are kept, so going back shows the
+// same cards and Surprise me can load ahead without disturbing the list.
+function newBrowseSet(query, nsfw) {
+  return {
+    query,
+    nsfw,
+    feed:   query ? null : makeFreshFeed({ content_type: 'characters', nsfw: nsfw ? 'true' : 'false' }),
+    mixed:  [],        // characters taken from the feed so far
+    pages:  new Map(), // page number -> promise of { nodes, hasMore }
+    loaded: [],        // characters on every page loaded so far
+    more:   true,
+    pending: null,     // the page loading right now, if any
+  };
+}
+
+function getBrowsePage(set, page) {
+  if (!set.pages.has(page)) {
+    const loading = fetchBrowsePage(set, page).then(result => {
+      set.loaded.push(...result.nodes);
+      set.more = result.hasMore;
+      return result;
+    });
+    set.pages.set(page, loading);
+    set.pending = loading;
+    loading.catch(() => {}).then(() => { if (set.pending === loading) set.pending = null; });
+    loading.catch(() => {
+      set.pages.delete(page);
+      if (page === 1 && browseEmptySets.get(set.nsfw) === set) browseEmptySets.delete(set.nsfw); // start over next time
+    });
+  }
+  return set.pages.get(page);
+}
+
+async function fetchBrowsePage(set, page) {
+  let rawNodes;
+  let hasMore;
+  if (set.query) {
+    const params = new URLSearchParams({
+      page:         page,
+      page_size:    100,
+      content_type: 'characters',
+      nsfw:         set.nsfw ? 'true' : 'false',
+      sort:         'rating_count',
+    });
+    params.set('search', set.query);
+    // Exclude female/adjacent tags server-side so they never come back
+    params.set('exclude_tags', 'female,lesbian,yuri,futanari,futa,girl,woman,catgirl,shemale,sissy,femboy,straight,hetero,wlw,sapphic');
+
+    const data     = await chubFetch(`/search?${params}`);
+    const inner    = data.data || data;
+    rawNodes       = inner.nodes || inner.results || [];
+    hasMore        = rawNodes.length > 0;
+  } else {
+    // No search: characters with ANY of the male/gay tags, 100 per page, in this visit's order
+    const budget = { left: 20 };
+    while (set.mixed.length <= page * 100) {
+      const node = await set.feed.next(budget);
+      if (!node) break;
+      set.mixed.push(node);
+    }
+    if (!set.mixed.length && set.feed.error) throw set.feed.error;
+    rawNodes = set.mixed.slice((page - 1) * 100, page * 100);
+    hasMore  = set.mixed.length > page * 100 || !set.feed.done;
+  }
+  if (!rawNodes.length) hasMore = false;
+  const nodes = rawNodes.filter(n => {
+    const topics = (n.topics || []).map(t => t.toLowerCase());
+    const nameDesc = `${n.name || ''} ${n.tagline || ''} ${n.description || ''}`.toLowerCase();
+    const nameTag  = `${n.name || ''} ${n.tagline || ''}`.toLowerCase();
+    const blockedTag  = CHUB_BLOCK_TOPICS.some(b => topics.includes(b));
+    const blockedText = CHUB_BLOCK_TEXT.some(b => nameDesc.includes(b));
+    const blockedWord = /\b(girl|woman|women|she\/her)\b/.test(nameDesc) || /\b(she|her)\b/.test(nameTag);
+    const blockedDoveText = ['zoophilia','bestiality','beastiality','with animals','animal sex','feral'].some(b => nameDesc.includes(b));
+    return !blockedTag && !blockedText && !blockedWord && !blockedDoveText && !isDeadDove(n.topics || []);
+  });
+  return { nodes, hasMore };
 }
 
 async function loadBrowsePage() {
@@ -5907,55 +6074,10 @@ async function loadBrowsePage() {
   document.getElementById('browse-pagination').innerHTML = '';
 
   try {
-    const nsfwChecked = document.getElementById('browse-nsfw')?.checked ?? true;
-    let rawNodes;
-    if (browseQuery) {
-      const params = new URLSearchParams({
-        page:         browsePage,
-        page_size:    100,
-        content_type: 'characters',
-        nsfw:         nsfwChecked ? 'true' : 'false',
-        sort:         'rating_count',
-      });
-      params.set('search', browseQuery);
-      // Exclude female/adjacent tags server-side so they never come back
-      params.set('exclude_tags', 'female,lesbian,yuri,futanari,futa,girl,woman,catgirl,shemale,sissy,femboy,straight,hetero,wlw,sapphic');
-
-      const data     = await chubFetch(`/search?${params}`);
-      if (run !== browseRun) return;
-      const inner    = data.data || data;
-      rawNodes       = inner.nodes || inner.results || [];
-      browseHasMore  = rawNodes.length > 0;
-    } else {
-      // No search: characters with ANY of the male/gay tags, 100 per page, most ratings first
-      if (!browseMerger || browseMergerNsfw !== nsfwChecked) {
-        browseMerger     = makeChubTagMerger({ content_type: 'characters', nsfw: nsfwChecked ? 'true' : 'false' });
-        browseMergerNsfw = nsfwChecked;
-        browseMerged     = [];
-      }
-      const budget = { left: 20 };
-      while (browseMerged.length <= browsePage * 100) {
-        const node = await browseMerger.next(budget);
-        if (run !== browseRun) return;
-        if (!node) break;
-        browseMerged.push(node);
-      }
-      if (!browseMerged.length && browseMerger.error) throw browseMerger.error;
-      rawNodes      = browseMerged.slice((browsePage - 1) * 100, browsePage * 100);
-      browseHasMore = browseMerged.length > browsePage * 100 || !browseMerger.done;
-    }
-    const nodes = rawNodes.filter(n => {
-      const topics = (n.topics || []).map(t => t.toLowerCase());
-      const nameDesc = `${n.name || ''} ${n.tagline || ''} ${n.description || ''}`.toLowerCase();
-      const nameTag  = `${n.name || ''} ${n.tagline || ''}`.toLowerCase();
-      const blockedTag  = CHUB_BLOCK_TOPICS.some(b => topics.includes(b));
-      const blockedText = CHUB_BLOCK_TEXT.some(b => nameDesc.includes(b));
-      const blockedWord = /\b(girl|woman|women|she\/her)\b/.test(nameDesc) || /\b(she|her)\b/.test(nameTag);
-      const blockedDoveText = ['zoophilia','bestiality','beastiality','with animals','animal sex','feral'].some(b => nameDesc.includes(b));
-      return !blockedTag && !blockedText && !blockedWord && !blockedDoveText && !isDeadDove(n.topics || []);
-    });
+    const { nodes, hasMore } = await getBrowsePage(browseSet, browsePage);
+    if (run !== browseRun) return;
     browseNodes = nodes;
-    if (rawNodes.length === 0) browseHasMore = false;
+    browseHasMore = hasMore;
 
     renderBrowseGrid(nodes, grid);
     renderBrowsePagination();
@@ -5991,23 +6113,37 @@ function showBrowseSkeleton(grid) {
   }));
 }
 
-// Opens a random profile from the results on screen. It picks among the cards
-// whose picture is already here, so nothing new is downloaded.
-let browseSurpriseLast = '';
-function surpriseBrowse() {
-  const cards = [...document.querySelectorAll('#browse-grid .browse-card')];
-  const shown = cards.filter(card => {
-    const img = card.querySelector('img');
-    return img.complete && img.naturalWidth > 0;
-  });
-  const ready = shown.length ? shown : cards;
-  const fresh = ready.filter(card => card.dataset.path !== browseSurpriseLast);
-  const from  = fresh.length ? fresh : ready;
-  const pick  = from[Math.floor(Math.random() * from.length)];
-  const node  = pick && browseNodes.find(n => n.fullPath === pick.dataset.path);
-  if (!node) return;
-  browseSurpriseLast = node.fullPath;
-  showBrowseProfile(node);
+// Opens a random profile from everything loaded for the current search, never
+// the same person twice in a visit. Loads the next page when it runs low.
+let browseSurpriseBusy = false;
+async function surpriseBrowse() {
+  if (browseSurpriseBusy || browseLoading || !browseSet) return;
+  browseSurpriseBusy = true;
+  const set = browseSet;
+  const run = browseRun;
+  const left = () => {
+    const women = getVisionConfig() ? getAvatarGenderCache() : {};
+    return set.loaded.filter(n => !surprisePicked.has(n.fullPath) && !discoverShown.has(n.fullPath) && women[nodeAvatarUrl(n)] !== 'f');
+  };
+  const loadAhead = () => set.pending || getBrowsePage(set, Math.max(...set.pages.keys()) + 1);
+  try {
+    for (let tries = 0; !left().length && set.more && tries < 3; tries++) await loadAhead();
+    if (run !== browseRun || !document.getElementById('browse-backdrop').classList.contains('open')) return;
+    const ready = left();
+    if (!ready.length) {
+      toast('That\u2019s everyone for this search. Try another one!');
+      return;
+    }
+    const node = ready[Math.floor(Math.random() * ready.length)];
+    surprisePicked.add(node.fullPath);
+    rememberShown([node.fullPath]);
+    showBrowseProfile(node);
+    if (ready.length <= 10 && set.more) loadAhead().catch(() => {});
+  } catch (err) {
+    toast(`Could not load more. ${err.message}`, 'error');
+  } finally {
+    browseSurpriseBusy = false;
+  }
 }
 
 function getAvatarGenderCache() {
@@ -6105,12 +6241,16 @@ async function runAvatarGenderFilter(grid, selector) {
   }
 }
 
+function nodeAvatarUrl(node) {
+  return node._jai
+    ? (node._jaiAvatar || '')
+    : `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`;
+}
+
 // The picture card used by Discover and Browse: the picture, with the name and
 // a two-line tagline over it. Callers add their own clicks and extras.
 function pictureCard(node, className) {
-  const avatarUrl = node._jai
-    ? (node._jaiAvatar || '')
-    : `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`;
+  const avatarUrl = nodeAvatarUrl(node);
   const card = document.createElement('div');
   card.className = className;
   card.dataset.path = node.fullPath;
@@ -6351,9 +6491,9 @@ function loadDiscoverState() {
   // Every visit starts on page 1. Older versions saved a page number here
   // (often 30 after the auto-skip below ran away), so throw it out.
   dailyPage         = 1;
-  seenDiscoverPaths = new Set(); // fresh session = fresh slate
+  shownBefore       = new Set(loadShown()); // skipped this visit
   discoverPool      = [];
-  discoverMerger    = null;
+  discoverFeed      = null;
   discoverChubDone  = false;
   discoverJaiQueue  = null;
   try { localStorage.removeItem('discover-state'); } catch {}
@@ -6372,26 +6512,36 @@ function discoverFilterNode(n, hiddenBots) {
 }
 
 // Pull characters into the pool until it holds `target` cards or Chub runs out.
-async function fillDiscoverPool(target, hiddenBots) {
-  if (!discoverJaiQueue) {
-    const jai = await fetchJaiChars().catch(() => []);
-    discoverJaiQueue = jai.filter(n => discoverFilterNode(n, hiddenBots));
-  }
-  // seenDiscoverPaths: bots never repeat across pages or tags
-  if (!discoverMerger) discoverMerger = makeChubTagMerger({ content_type: 'characters', nsfw: 'true' }, seenDiscoverPaths);
+// One fill at a time: Surprise me loads ahead while pages can be turned.
+let discoverFilling = Promise.resolve();
+function fillDiscoverPool(target, hiddenBots) {
+  const filling = discoverFilling.then(() => fillDiscoverPoolNow(target, hiddenBots));
+  discoverFilling = filling.catch(() => {});
+  return filling;
+}
+
+async function fillDiscoverPoolNow(target, hiddenBots) {
   const budget = { left: DISCOVER_MAX_FETCHES };
+  if (!discoverFeed) discoverFeed = makeFreshFeed({ content_type: 'characters', nsfw: 'true' });
+  if (!discoverJaiQueue) {
+    const [jai] = await Promise.all([fetchJaiChars().catch(() => []), discoverFeed.load(budget)]);
+    const allowed = shuffled(jai.filter(n => discoverFilterNode(n, hiddenBots)));
+    discoverJaiQueue = allowed.filter(n => !shownBefore.has(n.fullPath));
+    discoverJaiOld   = allowed.filter(n => shownBefore.has(n.fullPath));
+  }
   while (discoverPool.length < target) {
-    const node = await discoverMerger.next(budget);
+    const node = await discoverFeed.next(budget);
     if (!node) break;
     if (!discoverFilterNode(node, hiddenBots)) continue;
+    if (surprisePicked.has(node.fullPath)) continue; // already met in Browse
     // Mix in a J.AI card every 6th slot (positions 3, 9, 15, …)
     if (discoverPool.length % 6 === 3 && discoverJaiQueue.length) discoverPool.push(discoverJaiQueue.shift());
     discoverPool.push(node);
   }
-  discoverChubDone = discoverMerger.done;
+  discoverChubDone = discoverFeed.done;
   // Chub is exhausted: whatever J.AI cards are left go at the end
-  if (discoverChubDone && discoverJaiQueue.length) discoverPool.push(...discoverJaiQueue.splice(0));
-  if (!discoverPool.length && discoverMerger.error) throw discoverMerger.error;
+  if (discoverChubDone) discoverPool.push(...discoverJaiQueue.splice(0), ...discoverJaiOld.splice(0));
+  if (!discoverPool.length && discoverFeed.error) throw discoverFeed.error;
 }
 
 async function goToDiscoverPage(page) {
@@ -6447,7 +6597,7 @@ async function loadDailyDiscovery({ quiet = false, hiddenBots: knownHidden = nul
     // Drop cards hidden since they were pooled (✕ hide, KV sync, avatar check)
     const genderCache = getVisionConfig() ? getAvatarGenderCache() : {};
     discoverPool = discoverPool.filter(n => !hiddenBots.has(n.fullPath)
-      && genderCache[n._jai ? (n._jaiAvatar || '') : `https://avatars.charhub.io/avatars/${n.fullPath}/chara_card_v2.png`] !== 'f');
+      && genderCache[nodeAvatarUrl(n)] !== 'f');
 
     const page = Number.isInteger(dailyPage) && dailyPage >= 1 ? dailyPage : 1;
     // One extra card tells us whether a next page exists
@@ -6476,7 +6626,59 @@ async function loadDailyDiscovery({ quiet = false, hiddenBots: knownHidden = nul
   if (discoverRefillQueued) {
     discoverRefillQueued = false;
     await loadDailyDiscovery({ quiet: true });
+  } else {
+    prepareSurprise();
   }
+}
+
+function markDiscoverShown(nodes) {
+  nodes.forEach(node => discoverShown.add(node.fullPath));
+  rememberShown(nodes.map(node => node.fullPath));
+}
+
+function discoverCard(node) {
+  const { card, body } = pictureCard(node, 'discover-card');
+
+  const label = document.createElement('span');
+  label.className = 'discover-card-label';
+  label.textContent = 'Tonight\u2019s pick';
+
+  const hide = (e) => {
+    e.stopPropagation();
+    hideDiscoverBot(node.fullPath, card);
+  };
+
+  const actions = document.createElement('div');
+  actions.className = 'discover-card-actions';
+  const meetBtn = document.createElement('button');
+  meetBtn.type = 'button';
+  meetBtn.className = 'btn-primary';
+  meetBtn.textContent = 'Meet him';
+  const passBtn = document.createElement('button');
+  passBtn.type = 'button';
+  passBtn.className = 'btn-secondary';
+  passBtn.textContent = 'Not my type';
+  passBtn.addEventListener('click', hide);
+  actions.append(meetBtn, passBtn);
+  body.appendChild(actions);
+
+  const hideBtn = document.createElement('button');
+  hideBtn.type = 'button';
+  hideBtn.className = 'discover-hide-btn';
+  hideBtn.setAttribute('aria-label', `Hide ${node.name || 'this character'}`);
+  hideBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" aria-hidden="true"><path d="M20 4 4 20M4 4l16 16"/></svg>';
+  hideBtn.addEventListener('click', hide);
+
+  card.append(label, hideBtn);
+
+  // The whole card opens the profile (Import is there). The name and
+  // "Meet him" are buttons whose clicks end up here too.
+  card.addEventListener('click', () => {
+    openBrowse();
+    showBrowseProfile(node);
+  });
+
+  return card;
 }
 
 function renderDiscoverGrid(nodes, grid) {
@@ -6488,50 +6690,8 @@ function renderDiscoverGrid(nodes, grid) {
     return;
   }
 
-  const cards = nodes.map(node => {
-    const { card, body } = pictureCard(node, 'discover-card');
-
-    const label = document.createElement('span');
-    label.className = 'discover-card-label';
-    label.textContent = 'Tonight\u2019s pick';
-
-    const hide = (e) => {
-      e.stopPropagation();
-      hideDiscoverBot(node.fullPath, card);
-    };
-
-    const actions = document.createElement('div');
-    actions.className = 'discover-card-actions';
-    const meetBtn = document.createElement('button');
-    meetBtn.type = 'button';
-    meetBtn.className = 'btn-primary';
-    meetBtn.textContent = 'Meet him';
-    const passBtn = document.createElement('button');
-    passBtn.type = 'button';
-    passBtn.className = 'btn-secondary';
-    passBtn.textContent = 'Not my type';
-    passBtn.addEventListener('click', hide);
-    actions.append(meetBtn, passBtn);
-    body.appendChild(actions);
-
-    const hideBtn = document.createElement('button');
-    hideBtn.type = 'button';
-    hideBtn.className = 'discover-hide-btn';
-    hideBtn.setAttribute('aria-label', `Hide ${node.name || 'this character'}`);
-    hideBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" aria-hidden="true"><path d="M20 4 4 20M4 4l16 16"/></svg>';
-    hideBtn.addEventListener('click', hide);
-
-    card.append(label, hideBtn);
-
-    // The whole card opens the profile (Import is there). The name and
-    // "Meet him" are buttons whose clicks end up here too.
-    card.addEventListener('click', () => {
-      openBrowse();
-      showBrowseProfile(node);
-    });
-
-    return card;
-  });
+  const cards = nodes.map(discoverCard);
+  markDiscoverShown(nodes);
 
   // First card big, the rest dealt left, right, left… into two columns
   const [big, ...small] = cards;
@@ -6550,7 +6710,7 @@ function renderDiscoverGrid(nodes, grid) {
     small.forEach((card, i) => columns[i % 2].appendChild(card));
     grid.appendChild(wrap);
   }
-  if (surpriseBtn) surpriseBtn.disabled = !small.length;
+  if (surpriseBtn) surpriseBtn.disabled = false;
 
   runAvatarGenderFilter(grid, '.discover-card');
 }
@@ -6575,22 +6735,51 @@ function discoverTagline(node) {
   return text.replace(/\{\{char\}\}/gi, node.name || '').replace(/\{\{user\}\}/gi, 'you');
 }
 
-// Surprise me: the big card trades places with a random one on this page.
-// The cards themselves move, so their pictures are not downloaded again.
+// Surprise me: someone new takes the big spot, from everyone loaded so far and
+// not shown yet this visit. The next one is chosen ahead of time so the picture
+// is ready, and more are loaded quietly when few are left.
 let surpriseBusy = false;
-let surpriseLast = ''; // the card that just left the big spot is not picked right back
+let surpriseNext = null; // { node, img }
+
+// Loaded characters after the last one shown. Taking one of these never moves
+// a page that was already seen.
+function discoverUnseen() {
+  const hidden = new Set(localHiddenIds());
+  const women  = getVisionConfig() ? getAvatarGenderCache() : {};
+  let last = -1;
+  discoverPool.forEach((n, i) => { if (discoverShown.has(n.fullPath)) last = i; });
+  return discoverPool.slice(last + 1).filter(n => !hidden.has(n.fullPath)
+    && !surprisePicked.has(n.fullPath) && women[nodeAvatarUrl(n)] !== 'f');
+}
+
+async function prepareSurprise() {
+  try {
+    if (discoverUnseen().length < 12 && !discoverChubDone) {
+      await fillDiscoverPool(discoverPool.length + 24, new Set(localHiddenIds()));
+    }
+  } catch { /* the button tries again */ }
+  const unseen = discoverUnseen();
+  if (surpriseNext && unseen.includes(surpriseNext.node)) return;
+  surpriseNext = null;
+  if (!unseen.length) return;
+  const node = unseen[Math.floor(Math.random() * unseen.length)];
+  const img  = new Image();
+  img.src = safeImageSrc(nodeAvatarUrl(node));
+  surpriseNext = { node, img };
+}
+
 async function surpriseDiscover() {
   const grid = document.getElementById('discover-grid');
   if (surpriseBusy || dailyLoading) return;
-  const ready = [...grid.querySelectorAll('.discover-col .discover-card:not(.discover-card-hiding)')];
-  const fresh = ready.filter(el => el.dataset.path !== surpriseLast);
-  const from  = fresh.length ? fresh : ready;
-  const pick  = from[Math.floor(Math.random() * from.length)];
-  const big   = grid.querySelector('.discover-card--big');
-  if (!pick || big?.classList.contains('discover-card-hiding')) return;
+  const big = grid.querySelector('.discover-card--big');
+  if (big?.classList.contains('discover-card-hiding')) return;
+  if (!big) { // hidden from another device: redraw the page
+    await loadDailyDiscovery({ quiet: true });
+    return;
+  }
 
   const flip = async (el, start, end, easing) => {
-    if (skyReducedMotion.matches || !el?.animate) return;
+    if (skyReducedMotion.matches || !el.animate) return;
     await el.animate([
       { transform: `perspective(1100px) rotateY(${start}deg)` },
       { transform: `perspective(1100px) rotateY(${end}deg)` },
@@ -6599,27 +6788,33 @@ async function surpriseDiscover() {
 
   surpriseBusy = true;
   try {
+    if (!surpriseNext || !discoverUnseen().includes(surpriseNext.node)) await prepareSurprise();
+    if (!surpriseNext) {
+      toast(discoverChubDone ? 'That\u2019s everyone for now!' : 'Could not load anyone new. Try again in a moment.');
+      return;
+    }
+    const { node, img } = surpriseNext;
+    // Give the picture a moment, so the card does not flip to an empty one
+    await Promise.race([img.decode().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1200))]);
     await flip(big, 0, 90, 'ease-in');
     // The page may have been redrawn, or a card hidden, in the meantime
-    if (dailyLoading || !grid.contains(pick) || pick.classList.contains('discover-card-hiding')) return;
-    if (big && (!grid.contains(big) || big.classList.contains('discover-card-hiding'))) return;
+    if (dailyLoading || !grid.contains(big) || big.classList.contains('discover-card-hiding')) return;
+    const from = discoverPool.indexOf(node);
+    const to   = discoverPool.findIndex(n => n.fullPath === big.dataset.path);
+    if (from < 0 || to < 0 || !discoverUnseen().includes(node)) return;
 
-    if (big) {
-      const spot = document.createComment('');
-      big.replaceWith(spot);
-      pick.replaceWith(big);
-      spot.replaceWith(pick);
-      big.classList.remove('discover-card--big');
-      surpriseLast = big.dataset.path;
-      // Same swap in the pool, so hiding or paging keeps this order
-      const a = discoverPool.findIndex(n => n.fullPath === big.dataset.path);
-      const b = discoverPool.findIndex(n => n.fullPath === pick.dataset.path);
-      if (a >= 0 && b >= 0) [discoverPool[a], discoverPool[b]] = [discoverPool[b], discoverPool[a]];
-    } else {
-      grid.prepend(pick); // the big card was hidden from another device
-    }
-    pick.classList.add('discover-card--big');
-    await flip(pick, -90, 0, 'ease-out');
+    // Takes over the big card's place in the pool, so going back a page shows him again
+    discoverPool.splice(from, 1);
+    discoverPool[to] = node;
+    surpriseNext = null;
+    surprisePicked.add(node.fullPath);
+    markDiscoverShown([node]);
+    const card = discoverCard(node);
+    card.classList.add('discover-card--big');
+    big.replaceWith(card);
+    runAvatarGenderFilter(grid, '.discover-card--big');
+    prepareSurprise();
+    await flip(card, -90, 0, 'ease-out');
   } finally {
     surpriseBusy = false;
   }
