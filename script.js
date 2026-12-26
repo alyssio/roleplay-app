@@ -2580,8 +2580,25 @@ function drawSkyStars(canvas, width, height) {
   }
 }
 
+// The same sky behind Discover on the home page. It has no shooting star, and
+// is only redrawn when the section gets wider, narrower or taller.
+let discoverSkyWidth = 0;
+let discoverSkyHeight = 0;
+function fitDiscoverSky() {
+  const sky = document.getElementById('discover-sky');
+  if (!sky || !sky.clientWidth || !sky.clientHeight) return;
+  if (sky.clientWidth === discoverSkyWidth && sky.clientHeight <= discoverSkyHeight) return;
+  discoverSkyWidth = sky.clientWidth;
+  discoverSkyHeight = sky.clientHeight;
+  buildSky(sky);
+  drawSkyStars(sky.querySelector('canvas'), discoverSkyWidth, discoverSkyHeight);
+}
+
 // Runs the moving parts only when someone can see them
 function syncSkyMotion() {
+  document.getElementById('discover-sky')?.classList.toggle('sky-live',
+    !document.hidden && !skyReducedMotion.matches &&
+    document.getElementById('home-screen').classList.contains('active'));
   const screen = document.getElementById('chat-screen');
   const sky = document.getElementById('chat-sky');
   if (!screen || !sky) return;
@@ -2626,11 +2643,19 @@ function setupStarrySky() {
   skyReducedMotion.addEventListener?.('change', syncSkyMotion);
   const onResize = () => {
     clearTimeout(skyResizeTimer);
-    skyResizeTimer = setTimeout(fitSky, 200);
+    skyResizeTimer = setTimeout(() => { fitSky(); fitDiscoverSky(); }, 200);
   };
   const sky = document.getElementById('chat-sky');
-  if (sky && 'ResizeObserver' in window) new ResizeObserver(onResize).observe(sky);
-  else window.addEventListener('resize', onResize);
+  const discoverSky = document.getElementById('discover-sky');
+  if (sky && 'ResizeObserver' in window) {
+    const observer = new ResizeObserver(onResize);
+    observer.observe(sky);
+    if (discoverSky) observer.observe(discoverSky);
+  } else {
+    window.addEventListener('resize', onResize);
+    onResize();
+  }
+  syncSkyMotion();
 }
 
 // ─────────────────────────────────────────────
@@ -4964,6 +4989,7 @@ async function init() {
   });
 
   // Daily discovery
+  document.getElementById('btn-discover-surprise').addEventListener('click', surpriseDiscover);
   loadDiscoverState();
   loadDailyDiscovery();
 
@@ -6364,13 +6390,15 @@ async function loadDailyDiscovery({ quiet = false, hiddenBots: knownHidden = nul
 }
 
 function renderDiscoverGrid(nodes, grid) {
+  const surpriseBtn = document.getElementById('btn-discover-surprise');
+  if (surpriseBtn) surpriseBtn.disabled = true;
   grid.innerHTML = '';
   if (!nodes.length) {
     grid.innerHTML = '<div class="browse-empty">Nothing to show today!</div>';
     return;
   }
 
-  nodes.forEach(node => {
+  const cards = nodes.map(node => {
     const card = document.createElement('div');
     card.className = 'discover-card';
     card.dataset.path = node.fullPath;
@@ -6398,92 +6426,161 @@ function renderDiscoverGrid(nodes, grid) {
     imgWrap.appendChild(img);
     imgWrap.appendChild(fallback);
 
-    if (node.ratingCount) {
-      const badge = document.createElement('span');
-      badge.className = 'discover-card-rating';
-      const c = node.ratingCount;
-      badge.textContent = c >= 1000 ? `${(c / 1000).toFixed(1)}k` : c;
-      imgWrap.appendChild(badge);
-    }
+    const label = document.createElement('span');
+    label.className = 'discover-card-label';
+    label.textContent = 'Tonight\u2019s pick';
 
-    // ── Body ──
+    // ── Name, tagline and the big card's buttons, over the picture ──
     const body = document.createElement('div');
     body.className = 'discover-card-body';
 
-    const nameEl = document.createElement('div');
+    const nameEl = document.createElement('button');
+    nameEl.type = 'button';
     nameEl.className = 'discover-card-name';
-    nameEl.textContent = node.name || 'Unknown';
+    const nameText = document.createElement('span');
+    nameText.textContent = node.name || 'Unknown';
+    nameEl.appendChild(nameText);
     body.appendChild(nameEl);
 
-    if (node.tagline) {
+    const tagline = discoverTagline(node);
+    if (tagline) {
       const taglineEl = document.createElement('div');
       taglineEl.className = 'discover-card-tagline';
-      taglineEl.textContent = node.tagline.replace(/\{\{char\}\}/gi, node.name || '').replace(/\{\{user\}\}/gi, 'you');
+      taglineEl.textContent = tagline;
       body.appendChild(taglineEl);
     }
 
-    if (node.topics?.length) {
-      const tagsEl = document.createElement('div');
-      tagsEl.className = 'discover-card-tags';
-      node.topics.slice(0, 4).forEach(t => {
-        const pill = document.createElement('span');
-        pill.className = 'discover-tag';
-        pill.textContent = t;
-        tagsEl.appendChild(pill);
-      });
-      body.appendChild(tagsEl);
-    }
-
-    if (node._jai) {
-      const badge = document.createElement('span');
-      badge.className = 'discover-source-badge discover-source-badge--jai';
-      badge.textContent = 'J.AI';
-      imgWrap.appendChild(badge);
-      if (node._jaiMlm) {
-        const mlmBadge = document.createElement('span');
-        mlmBadge.className = 'discover-source-badge discover-source-badge--mlm';
-        mlmBadge.textContent = 'MLM';
-        imgWrap.appendChild(mlmBadge);
-      }
-    }
-
-    const importBtn = document.createElement('button');
-    importBtn.className = 'btn-primary discover-import-btn';
-    importBtn.textContent = 'Import';
-    importBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (node._jai) importJaiChar(node._jaiId, node.name, node._jaiAvatar, node.tagline, importBtn);
-      else importChubChar(node.fullPath, node.name, importBtn);
-    });
-    body.appendChild(importBtn);
-
-    const hideBtn = document.createElement('button');
-    hideBtn.className = 'discover-hide-btn';
-    hideBtn.textContent = '✕ hide';
-    hideBtn.addEventListener('click', (e) => {
+    const hide = (e) => {
       e.stopPropagation();
       hideDiscoverBot(node.fullPath, card);
+    };
+
+    const actions = document.createElement('div');
+    actions.className = 'discover-card-actions';
+    const meetBtn = document.createElement('button');
+    meetBtn.type = 'button';
+    meetBtn.className = 'btn-primary';
+    meetBtn.textContent = 'Meet him';
+    const passBtn = document.createElement('button');
+    passBtn.type = 'button';
+    passBtn.className = 'btn-secondary';
+    passBtn.textContent = 'Not my type';
+    passBtn.addEventListener('click', hide);
+    actions.append(meetBtn, passBtn);
+    body.appendChild(actions);
+
+    const hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.className = 'discover-hide-btn';
+    hideBtn.setAttribute('aria-label', `Hide ${node.name || 'this character'}`);
+    hideBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" aria-hidden="true"><path d="M20 4 4 20M4 4l16 16"/></svg>';
+    hideBtn.addEventListener('click', hide);
+
+    card.append(imgWrap, label, body, hideBtn);
+
+    // The whole card opens the profile (Import is there). The name and
+    // "Meet him" are buttons whose clicks end up here too.
+    card.addEventListener('click', () => {
+      openBrowse();
+      showBrowseProfile(node);
     });
-    body.appendChild(hideBtn);
 
-    card.appendChild(imgWrap);
-    card.appendChild(body);
-
-    card.addEventListener('click', (e) => {
-      if (!e.target.closest('.discover-import-btn') && !e.target.closest('.discover-hide-btn')) {
-        openBrowse();
-        showBrowseProfile(node);
-      }
-    });
-
-    grid.appendChild(card);
+    return card;
   });
+
+  // First card big, the rest dealt left, right, left… into two columns
+  const [big, ...small] = cards;
+  big.classList.add('discover-card--big');
+  grid.appendChild(big);
+  if (small.length) {
+    const wrap = document.createElement('div');
+    wrap.className = 'discover-small';
+    wrap.dataset.count = small.length;
+    const columns = [0, 1].map(() => {
+      const column = document.createElement('div');
+      column.className = 'discover-col';
+      wrap.appendChild(column);
+      return column;
+    });
+    small.forEach((card, i) => columns[i % 2].appendChild(card));
+    grid.appendChild(wrap);
+  }
+  if (surpriseBtn) surpriseBtn.disabled = !small.length;
 
   runAvatarGenderFilter(grid, '.discover-card');
 }
 
+// The tagline, or the first line of the description that has words in it
+// (descriptions can open with HTML, Markdown or a picture).
+function discoverTagline(node) {
+  let text = (node.tagline || '').trim();
+  if (!text) {
+    const lines = String(node.description || '')
+      .replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, '\n')
+      .replace(/<\/?(?:b|i|u|em|strong|span|a|font|small|s)\b[^>]*>/gi, '')
+      .replace(/<\/?[a-z][^>]*>/gi, '\n')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .split(/\r?\n/);
+    for (const line of lines) {
+      const plain = htmlToText(line).replace(/^[\s#>*_~=-]+|[\s*_~=#-]+$/g, '').replace(/\*\*|__|~~/g, '');
+      if (/[\p{L}\p{N}]/u.test(plain)) { text = plain; break; }
+    }
+  }
+  return text.replace(/\{\{char\}\}/gi, node.name || '').replace(/\{\{user\}\}/gi, 'you');
+}
+
+// Surprise me: the big card trades places with a random one on this page.
+// The cards themselves move, so their pictures are not downloaded again.
+let surpriseBusy = false;
+let surpriseLast = ''; // the card that just left the big spot is not picked right back
+async function surpriseDiscover() {
+  const grid = document.getElementById('discover-grid');
+  if (surpriseBusy || dailyLoading) return;
+  const ready = [...grid.querySelectorAll('.discover-col .discover-card:not(.discover-card-hiding)')];
+  const fresh = ready.filter(el => el.dataset.path !== surpriseLast);
+  const from  = fresh.length ? fresh : ready;
+  const pick  = from[Math.floor(Math.random() * from.length)];
+  const big   = grid.querySelector('.discover-card--big');
+  if (!pick || big?.classList.contains('discover-card-hiding')) return;
+
+  const flip = async (el, start, end, easing) => {
+    if (skyReducedMotion.matches || !el?.animate) return;
+    await el.animate([
+      { transform: `perspective(1100px) rotateY(${start}deg)` },
+      { transform: `perspective(1100px) rotateY(${end}deg)` },
+    ], { duration: 170, easing }).finished.catch(() => {});
+  };
+
+  surpriseBusy = true;
+  try {
+    await flip(big, 0, 90, 'ease-in');
+    // The page may have been redrawn, or a card hidden, in the meantime
+    if (dailyLoading || !grid.contains(pick) || pick.classList.contains('discover-card-hiding')) return;
+    if (big && (!grid.contains(big) || big.classList.contains('discover-card-hiding'))) return;
+
+    if (big) {
+      const spot = document.createComment('');
+      big.replaceWith(spot);
+      pick.replaceWith(big);
+      spot.replaceWith(pick);
+      big.classList.remove('discover-card--big');
+      surpriseLast = big.dataset.path;
+      // Same swap in the pool, so hiding or paging keeps this order
+      const a = discoverPool.findIndex(n => n.fullPath === big.dataset.path);
+      const b = discoverPool.findIndex(n => n.fullPath === pick.dataset.path);
+      if (a >= 0 && b >= 0) [discoverPool[a], discoverPool[b]] = [discoverPool[b], discoverPool[a]];
+    } else {
+      grid.prepend(pick); // the big card was hidden from another device
+    }
+    pick.classList.add('discover-card--big');
+    await flip(pick, -90, 0, 'ease-out');
+  } finally {
+    surpriseBusy = false;
+  }
+}
+
 function renderDiscoverPagination() {
-  fillDiscoverPager(document.getElementById('discover-pagination'));
   fillDiscoverPager(document.getElementById('discover-pagination-bottom'));
 }
 

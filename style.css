@@ -164,41 +164,74 @@ html, body {
 
 /* ===== DAILY DISCOVERY ===== */
 #daily-discovery {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   border-top: 1px solid var(--border);
   padding: 20px 20px 28px;
-  flex-shrink: 0;
+  min-height: 560px;
+}
+/* everything but the sky sits above it, no wider than 1240px */
+#daily-discovery > :not(#discover-sky) {
+  position: relative;
+  z-index: 1;
+  max-width: 1240px;
+  margin-left: auto;
+  margin-right: auto;
 }
 
 .discover-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   margin-bottom: 14px;
 }
 
 .discover-title {
-  font-size: 17px;
+  font-size: 20px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
+.discover-surprise {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid rgba(220, 210, 255, 0.28);
+  border-radius: var(--radius-full);
+  background: rgba(20, 18, 44, 0.75);
+  color: var(--text-primary);
+  font-family: var(--font);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition), border-color var(--transition);
+}
+.discover-surprise svg { width: 16px; height: 16px; color: #ff85b3; }
+.discover-surprise:hover { background: rgba(48, 42, 88, 0.85); border-color: rgba(220, 210, 255, 0.5); }
+.discover-surprise:disabled { opacity: 0.45; cursor: default; }
+
 .discover-pagination {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-
-#discover-pagination-bottom {
   justify-content: center;
-  padding: 10px 0;
+  gap: 8px;
+  padding: 18px 0 0;
 }
+.discover-pagination .btn-secondary { min-height: 44px; }
+.discover-pagination .btn-secondary:disabled { opacity: 0.45; cursor: default; }
 
 .discover-page-info {
   font-size: 13px;
-  color: var(--text-muted);
-  min-width: 54px;
+  color: #b9b5d0;
+  min-width: 64px;
+  line-height: 44px;
   text-align: center;
-  text-decoration: underline dotted var(--border-light);
+  text-decoration: underline dotted #8f8ab0;
   text-underline-offset: 3px;
 }
 .discover-page-input {
@@ -213,41 +246,60 @@ html, body {
   color: var(--text-primary);
 }
 
+/* Big card first, then .discover-small: two columns that share one height.
+   Cards grow to fill their column, so a hidden card never leaves a hole. */
 .discover-grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 10px;
+  grid-template-columns: 1.25fr 1fr;
+  grid-template-rows: clamp(500px, 47vw, 600px);
+  gap: 12px;
 }
+.discover-grid > :only-child { grid-column: 1 / -1; }
+#daily-discovery .browse-loading,
+#daily-discovery .browse-empty { color: #b9b5d0; }
 
-/* ── Discover portrait card ── */
+.discover-small { display: flex; gap: 12px; min-width: 0; min-height: 0; }
+.discover-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.discover-col:empty { display: none; }
+/* the uneven heights */
+.discover-col .discover-card                              { flex: 1 1 0; min-height: 0; }
+.discover-col:first-child .discover-card:nth-child(2)     { flex-grow: 1.2; }
+.discover-col:nth-child(2) .discover-card:first-child     { flex-grow: 1.3; }
+
+/* ── Discover picture card ── */
 .discover-card {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
+  position: relative;
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid rgba(220, 210, 255, 0.16);
   border-radius: var(--radius-lg);
   overflow: hidden;
   cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  transition: border-color var(--transition), transform var(--transition), box-shadow var(--transition);
+  transition: border-color var(--transition), box-shadow var(--transition);
 }
-.discover-card:hover {
-  border-color: var(--accent);
-  transform: translateY(-3px);
-  box-shadow: 0 6px 24px var(--accent-glow);
+.discover-card--big { border-radius: var(--radius-xl); }
+@media (hover: hover) {
+  .discover-card:hover {
+    border-color: var(--accent);
+    box-shadow: 0 6px 24px var(--accent-glow);
+  }
 }
 
-.discover-card-img {
-  position: relative;
-  aspect-ratio: 2 / 3;
-  background: var(--bg-surface);
-  overflow: hidden;
-}
+.discover-card-img,
 .discover-card-img img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  display: block;
 }
+/* portraits: keep the face when the frame is short */
+.discover-card-img img { object-fit: cover; object-position: 50% 18%; }
 .discover-card-initials {
   position: absolute;
   inset: 0;
@@ -259,91 +311,118 @@ html, body {
   color: var(--accent);
   background: var(--bg-surface);
 }
-.discover-source-badge {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  color: #fff;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 2px 6px;
-  border-radius: var(--radius-full);
-  background: var(--accent);
-}
-.discover-source-badge--jai  { background: #7c3aed; }
-.discover-source-badge--mlm  { background: #0ea5e9; left: auto; right: 8px; }
-.discover-card-rating {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  background: rgba(0, 0, 0, 0.72);
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 600;
-  padding: 3px 8px;
-  border-radius: var(--radius-full);
-  backdrop-filter: blur(4px);
-}
+.discover-card--big .discover-card-initials { font-size: 6rem; padding-bottom: 25%; }
 
 .discover-card-body {
-  padding: 7px 8px 9px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 40px 12px 11px;
+  background: linear-gradient(to top, rgba(8, 9, 24, 0.94) 0%, rgba(8, 9, 24, 0.76) 45%, rgba(8, 9, 24, 0.3) 78%, transparent 100%);
 }
+.discover-card--big .discover-card-body {
+  padding: 110px 24px 24px;
+  background: linear-gradient(to top, rgba(8, 9, 24, 0.96) 0%, rgba(8, 9, 24, 0.78) 42%, rgba(8, 9, 24, 0.32) 74%, transparent 100%);
+}
+/* a real button, so the profile opens from the keyboard too */
 .discover-card-name {
-  font-size: 12px;
+  display: block;
+  max-width: 100%;
+  border: none;
+  background: none;
+  color: #fff;
+  font-family: var(--font);
+  font-size: 15px;
   font-weight: 600;
-  color: var(--text-primary);
+  line-height: 1.3;
+  text-align: left;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
 }
-.discover-card-tagline {
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-style: italic;
+.discover-card-name:focus-visible { outline-offset: -2px; }
+.discover-card--big .discover-card-name {
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+  white-space: normal;
+}
+.discover-card--big .discover-card-name span {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  padding-bottom: 0.08em;
+}
+.discover-card-tagline {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: #d6d3e4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   line-height: 1.4;
 }
-.discover-card-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  margin-top: 1px;
-}
-.discover-tag {
-  font-size: 12px;
-  color: var(--accent);
-  background: var(--accent-subtle);
-  border: 1px solid var(--accent-glow);
+.discover-card--big .discover-card-tagline { margin-top: 6px; font-size: 16px; max-width: 56ch; }
+
+.discover-card-label {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  padding: 5px 12px;
   border-radius: var(--radius-full);
-  padding: 1px 6px;
+  background: rgba(8, 9, 24, 0.72);
+  color: #ffd3e3;
+  font-size: 13px;
+  font-weight: 600;
 }
-.discover-import-btn {
-  margin-top: auto;
-  padding-top: 5px;
-  padding-bottom: 5px;
-  font-size: 12px;
-  width: 100%;
+.discover-card-actions { display: flex; gap: 10px; margin-top: 16px; }
+.discover-card-actions button { min-height: 44px; padding: 0 20px; justify-content: center; }
+.discover-card-actions .btn-secondary {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #fff;
 }
+.discover-card-actions .btn-secondary:hover { background: rgba(255, 255, 255, 0.24); }
+
+/* 44px to tap, 26px to look at */
 .discover-hide-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: none;
   border: none;
-  color: var(--text-muted);
-  font-size: 12px;
+  padding: 0;
+  color: #fff;
   cursor: pointer;
-  padding: 3px 0;
-  width: 100%;
-  text-align: center;
-  letter-spacing: 0.03em;
 }
-.discover-hide-btn:hover { color: var(--danger); }
+.discover-hide-btn svg {
+  width: 26px;
+  height: 26px;
+  padding: 7px;
+  border-radius: 50%;
+  background: rgba(8, 9, 24, 0.68);
+}
+.discover-hide-btn:hover svg { background: var(--danger-hover); }
+.discover-hide-btn:focus-visible { outline-offset: -4px; }
+
+/* every card carries both sets of controls; Surprise me only swaps the class */
+.discover-card--big .discover-hide-btn,
+.discover-card:not(.discover-card--big) .discover-card-label,
+.discover-card:not(.discover-card--big) .discover-card-actions { display: none; }
 
 @keyframes discoverFade {
   to { opacity: 0; transform: scale(0.88); }
@@ -351,6 +430,10 @@ html, body {
 .discover-card-hiding {
   animation: discoverFade 0.25s ease forwards;
   pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .discover-card, .discover-surprise { transition: none; }
+  .discover-card-hiding { animation: none; opacity: 0; }
 }
 
 
@@ -722,9 +805,11 @@ button.char-row-name {
    The default chat background. script.js puts .has-sky on #chat-screen when
    the switch is on and there is no uploaded picture, draws the still stars
    once, and adds .sky-live only while the chat is really on screen.
-   --sky-h is the tallest height seen, so the keyboard never moves the sky. */
-#chat-sky {
-  display: none;
+   --sky-h is the tallest height seen, so the keyboard never moves the sky.
+   #discover-sky is the same sky behind the Discover section on the home page. */
+#chat-sky { display: none; }
+#chat-sky,
+#discover-sky {
   position: absolute;
   inset: 0;
   z-index: 0;
@@ -739,7 +824,8 @@ button.char-row-name {
   background-repeat: no-repeat;
 }
 .has-sky #chat-sky { display: block; }
-#chat-sky canvas { position: absolute; top: 0; left: 0; display: block; }
+#chat-sky canvas,
+#discover-sky canvas { position: absolute; top: 0; left: 0; display: block; }
 
 .sky-twinkle {
   position: absolute;
@@ -1634,16 +1720,23 @@ input[type="range"] {
     gap: 10px;
   }
 
-  /* ---- discover section (mobile: 2×2 grid) ---- */
-  #daily-discovery { padding: 10px 12px 20px; border-top: none; }
-  .discover-title  { font-size: 1rem; }
-  .discover-grid   { grid-template-columns: repeat(2, 1fr); gap: 8px; }
-  .discover-card-tagline { display: none; }
-  .discover-card-tags { gap: 2px; margin-top: 2px; }
-  .discover-tag { font-size: 12px; padding: 1px 5px; }
-  .discover-card-name { font-size: 0.85rem; }
-  .discover-import-btn,
-  .discover-hide-btn  { font-size: 12px; padding: 3px 7px; }
+  /* ---- discover section: big card on top, two columns under it ---- */
+  #daily-discovery { padding: 10px 12px 20px; border-top: none; min-height: 100%; }
+  .discover-header { margin-bottom: 10px; }
+  .discover-title  { font-size: 1.15rem; }
+  .discover-grid   { display: flex; flex-direction: column; gap: 10px; }
+  .discover-card--big { height: 380px; flex-shrink: 0; }
+  .discover-small  { gap: 10px; aspect-ratio: 366 / 640; }
+  .discover-small[data-count="1"],
+  .discover-small[data-count="2"] { aspect-ratio: 366 / 250; }
+  .discover-small[data-count="3"],
+  .discover-small[data-count="4"] { aspect-ratio: 366 / 470; }
+  .discover-col    { gap: 10px; }
+  .discover-card--big .discover-card-body { padding: 90px 16px 16px; }
+  .discover-card--big .discover-card-name { font-size: 30px; }
+  .discover-card--big .discover-card-tagline { font-size: 14px; }
+  .discover-card-actions { margin-top: 12px; }
+  .discover-card-actions button { flex: 1; padding: 0 12px; }
 
   /* ---- chat ---- */
   .message-row { max-width: 92%; }
