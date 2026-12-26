@@ -2580,25 +2580,29 @@ function drawSkyStars(canvas, width, height) {
   }
 }
 
-// The same sky behind Discover on the home page. It has no shooting star, and
-// is only redrawn when the section gets wider, narrower or taller.
-let discoverSkyWidth = 0;
-let discoverSkyHeight = 0;
-function fitDiscoverSky() {
-  const sky = document.getElementById('discover-sky');
+// The same sky behind Discover and the Browse popup. It has no shooting star,
+// and is only redrawn when its box gets wider, narrower or taller.
+const pageSkySizes = new Map(); // id -> last drawn { width, height }
+function fitPageSky(id) {
+  const sky = document.getElementById(id);
   if (!sky || !sky.clientWidth || !sky.clientHeight) return;
-  if (sky.clientWidth === discoverSkyWidth && sky.clientHeight <= discoverSkyHeight) return;
-  discoverSkyWidth = sky.clientWidth;
-  discoverSkyHeight = sky.clientHeight;
+  if (id === 'browse-sky' && !document.getElementById('browse-backdrop').classList.contains('open')) return;
+  const width = sky.clientWidth;
+  const height = sky.clientHeight;
+  const last = pageSkySizes.get(id);
+  if (last && last.width === width && height <= last.height) return;
+  pageSkySizes.set(id, { width, height });
   buildSky(sky);
-  drawSkyStars(sky.querySelector('canvas'), discoverSkyWidth, discoverSkyHeight);
+  drawSkyStars(sky.querySelector('canvas'), width, height);
 }
 
 // Runs the moving parts only when someone can see them
 function syncSkyMotion() {
+  const moving = !document.hidden && !skyReducedMotion.matches;
+  const browsing = document.getElementById('browse-backdrop').classList.contains('open');
+  document.getElementById('browse-sky')?.classList.toggle('sky-live', moving && browsing);
   document.getElementById('discover-sky')?.classList.toggle('sky-live',
-    !document.hidden && !skyReducedMotion.matches &&
-    document.getElementById('home-screen').classList.contains('active'));
+    moving && !browsing && document.getElementById('home-screen').classList.contains('active'));
   const screen = document.getElementById('chat-screen');
   const sky = document.getElementById('chat-sky');
   if (!screen || !sky) return;
@@ -2643,14 +2647,17 @@ function setupStarrySky() {
   skyReducedMotion.addEventListener?.('change', syncSkyMotion);
   const onResize = () => {
     clearTimeout(skyResizeTimer);
-    skyResizeTimer = setTimeout(() => { fitSky(); fitDiscoverSky(); }, 200);
+    skyResizeTimer = setTimeout(() => {
+      fitSky();
+      fitPageSky('discover-sky');
+      fitPageSky('browse-sky');
+    }, 200);
   };
   const sky = document.getElementById('chat-sky');
-  const discoverSky = document.getElementById('discover-sky');
   if (sky && 'ResizeObserver' in window) {
     const observer = new ResizeObserver(onResize);
     observer.observe(sky);
-    if (discoverSky) observer.observe(discoverSky);
+    document.querySelectorAll('#discover-sky, #browse-sky').forEach(el => observer.observe(el));
   } else {
     window.addEventListener('resize', onResize);
     onResize();
@@ -4977,9 +4984,30 @@ async function init() {
   });
 
   // ── Chub browse ──────────────────────────────
-  document.getElementById('btn-browse-chars').addEventListener('click', openBrowse);
+  document.getElementById('btn-browse-chars').addEventListener('click', () => {
+    openBrowse();
+    ensureBrowseResults();
+  });
   document.getElementById('btn-close-browse').addEventListener('click', closeBrowse);
-  document.getElementById('btn-browse-back').addEventListener('click', hideBrowseProfile);
+  document.getElementById('btn-browse-back').addEventListener('click', () => {
+    hideBrowseProfile();
+    ensureBrowseResults(); // the profile may have been opened from Discover
+  });
+  document.getElementById('btn-browse-surprise').addEventListener('click', surpriseBrowse);
+  document.getElementById('browse-nsfw').addEventListener('change', browseSearch);
+  document.getElementById('browse-vibes').addEventListener('click', (e) => {
+    const vibe = e.target.closest('.browse-vibe');
+    if (!vibe) return;
+    const on = vibe.getAttribute('aria-pressed') === 'true';
+    document.getElementById('browse-search-input').value = on ? '' : vibe.textContent.trim();
+    browseSearch();
+  });
+  // Lets the popup show focus rings only to people using a keyboard. The
+  // browser alone also shows one when a phone tap opens the popup.
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab' || !e.target.closest?.('input, textarea')) document.documentElement.classList.add('uses-keyboard');
+  }, true);
+  document.addEventListener('pointerdown', () => document.documentElement.classList.remove('uses-keyboard'), true);
   document.getElementById('browse-backdrop').addEventListener('click', (e) => {
     if (e.target === e.currentTarget) closeBrowse();
   });
@@ -5622,6 +5650,8 @@ const DEAD_DOVE_TAGS    = ['dead dove', 'dead-dove', 'noncon', 'non-con', 'rape'
 let browsePage    = 1;
 let browseQuery   = '';
 let browseLoading = false;
+let browseNsfw    = true;
+let browseRun     = 0;     // goes up with every load, so a late answer can be ignored
 let browseHasMore = false;
 let browseNodes   = [];
 let browseMerger     = null;  // per-tag Chub searches for the empty-search view
@@ -5829,10 +5859,13 @@ function openBrowse() {
   } else {
     document.getElementById('browse-search-input').focus();
   }
+  fitPageSky('browse-sky');
+  syncSkyMotion();
 }
 
 function closeBrowse() {
   document.getElementById('browse-backdrop').classList.remove('open');
+  syncSkyMotion();
   document.getElementById('rosie-toggle').style.display = '';
   document.body.style.position = '';
   document.body.style.width = '';
@@ -5841,19 +5874,36 @@ function closeBrowse() {
   restoreTrigger('browse-backdrop');
 }
 
+// First look at the list: run the search (empty = everyone) unless results are
+// already there or on their way.
+function ensureBrowseResults() {
+  if (browseLoading || document.querySelector('#browse-grid .browse-card, #browse-grid .browse-empty')) return;
+  browseSearch();
+}
+
 async function browseSearch() {
-  browseQuery = document.getElementById('browse-search-input').value.trim();
-  browsePage  = 1;
+  const query = document.getElementById('browse-search-input').value.trim();
+  const nsfw  = document.getElementById('browse-nsfw')?.checked ?? true;
+  if (browseLoading && query === browseQuery && nsfw === browseNsfw && browsePage === 1) return;
+  browseQuery  = query;
+  browseNsfw   = nsfw;
+  browsePage   = 1;
   browseMerger = null; // new search = fresh tag results
   await loadBrowsePage();
 }
 
 async function loadBrowsePage() {
-  if (browseLoading) return;
+  // A newer search takes over from one still loading; the old one's results are dropped
+  const run = ++browseRun;
   browseLoading = true;
 
+  document.querySelectorAll('.browse-vibe').forEach(vibe => {
+    vibe.setAttribute('aria-pressed', String(vibe.textContent.trim().toLowerCase() === browseQuery.toLowerCase()));
+  });
   const grid = document.getElementById('browse-grid');
-  grid.innerHTML = '<div class="browse-loading">Loading…</div>';
+  showBrowseSkeleton(grid);
+  document.getElementById('browse-body').scrollTop = 0;
+  document.getElementById('btn-browse-surprise').disabled = true;
   document.getElementById('browse-pagination').innerHTML = '';
 
   try {
@@ -5872,6 +5922,7 @@ async function loadBrowsePage() {
       params.set('exclude_tags', 'female,lesbian,yuri,futanari,futa,girl,woman,catgirl,shemale,sissy,femboy,straight,hetero,wlw,sapphic');
 
       const data     = await chubFetch(`/search?${params}`);
+      if (run !== browseRun) return;
       const inner    = data.data || data;
       rawNodes       = inner.nodes || inner.results || [];
       browseHasMore  = rawNodes.length > 0;
@@ -5885,6 +5936,7 @@ async function loadBrowsePage() {
       const budget = { left: 20 };
       while (browseMerged.length <= browsePage * 100) {
         const node = await browseMerger.next(budget);
+        if (run !== browseRun) return;
         if (!node) break;
         browseMerged.push(node);
       }
@@ -5908,13 +5960,54 @@ async function loadBrowsePage() {
     renderBrowseGrid(nodes, grid);
     renderBrowsePagination();
   } catch (err) {
+    if (run !== browseRun) return;
     const error = document.createElement('div');
     error.className = 'browse-error';
     error.textContent = `Could not reach Chub.ai. ${err.message}`;
     grid.replaceChildren(error);
   }
 
+  grid.removeAttribute('aria-busy');
   browseLoading = false;
+}
+
+// Two columns; style.css gives the cards their uneven heights
+function fillBrowseColumns(grid, cards) {
+  const columns = [0, 1].map(() => {
+    const column = document.createElement('div');
+    column.className = 'browse-col';
+    return column;
+  });
+  cards.forEach((card, i) => columns[i % 2].appendChild(card));
+  grid.replaceChildren(...columns);
+}
+
+function showBrowseSkeleton(grid) {
+  grid.setAttribute('aria-busy', 'true');
+  fillBrowseColumns(grid, Array.from({ length: 6 }, () => {
+    const shape = document.createElement('div');
+    shape.className = 'browse-skeleton';
+    return shape;
+  }));
+}
+
+// Opens a random profile from the results on screen. It picks among the cards
+// whose picture is already here, so nothing new is downloaded.
+let browseSurpriseLast = '';
+function surpriseBrowse() {
+  const cards = [...document.querySelectorAll('#browse-grid .browse-card')];
+  const shown = cards.filter(card => {
+    const img = card.querySelector('img');
+    return img.complete && img.naturalWidth > 0;
+  });
+  const ready = shown.length ? shown : cards;
+  const fresh = ready.filter(card => card.dataset.path !== browseSurpriseLast);
+  const from  = fresh.length ? fresh : ready;
+  const pick  = from[Math.floor(Math.random() * from.length)];
+  const node  = pick && browseNodes.find(n => n.fullPath === pick.dataset.path);
+  if (!node) return;
+  browseSurpriseLast = node.fullPath;
+  showBrowseProfile(node);
 }
 
 function getAvatarGenderCache() {
@@ -6012,6 +6105,55 @@ async function runAvatarGenderFilter(grid, selector) {
   }
 }
 
+// The picture card used by Discover and Browse: the picture, with the name and
+// a two-line tagline over it. Callers add their own clicks and extras.
+function pictureCard(node, className) {
+  const avatarUrl = node._jai
+    ? (node._jaiAvatar || '')
+    : `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`;
+  const card = document.createElement('div');
+  card.className = className;
+  card.dataset.path = node.fullPath;
+  card.dataset.avatarUrl = avatarUrl;
+
+  const imgWrap = document.createElement('div');
+  imgWrap.className = 'discover-card-img';
+  const img = document.createElement('img');
+  img.alt = node.name || '';
+  if (className === 'browse-card') img.loading = 'lazy'; // up to 100 at once
+  const fallback = document.createElement('div');
+  fallback.className = 'discover-card-initials';
+  fallback.textContent = initials(node.name);
+  fallback.style.display = 'none';
+  const showInitials = () => { img.style.display = 'none'; fallback.style.display = 'flex'; };
+  img.onerror = showInitials;
+  const src = safeImageSrc(avatarUrl);
+  if (src) img.src = src;
+  else showInitials();
+  imgWrap.append(img, fallback);
+
+  const body = document.createElement('div');
+  body.className = 'discover-card-body';
+  const nameEl = document.createElement('button');
+  nameEl.type = 'button';
+  nameEl.className = 'discover-card-name';
+  const nameText = document.createElement('span');
+  nameText.textContent = node.name || 'Unknown';
+  nameEl.appendChild(nameText);
+  body.appendChild(nameEl);
+
+  const tagline = discoverTagline(node);
+  if (tagline) {
+    const taglineEl = document.createElement('div');
+    taglineEl.className = 'discover-card-tagline';
+    taglineEl.textContent = tagline;
+    body.appendChild(taglineEl);
+  }
+
+  card.append(imgWrap, body);
+  return { card, body };
+}
+
 function renderBrowseGrid(nodes, grid) {
   grid.innerHTML = '';
   if (!nodes.length) {
@@ -6019,64 +6161,12 @@ function renderBrowseGrid(nodes, grid) {
     return;
   }
 
-  nodes.forEach(node => {
-    const card = document.createElement('div');
-    card.className = 'browse-card';
-    const avatarSrc = node._jai
-      ? (node._jaiAvatar || '')
-      : `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`;
-    card.dataset.avatarUrl = avatarSrc;
-
-    const avatarEl = document.createElement('div');
-    avatarEl.className = 'browse-card-avatar';
-    const img = document.createElement('img');
-    const safeAvatar = safeImageSrc(avatarSrc);
-    img.alt = node.name || '';
-    img.onerror = () => { avatarEl.textContent = initials(node.name); };
-    if (safeAvatar) img.src = safeAvatar;
-    else avatarEl.textContent = initials(node.name);
-    if (safeAvatar) avatarEl.appendChild(img);
-
-    const info = document.createElement('div');
-    info.className = 'browse-card-info';
-
-    const nameEl = document.createElement('div');
-    nameEl.className = 'browse-card-name';
-    nameEl.textContent = node.name || 'Unknown';
-
-    const taglineEl = document.createElement('div');
-    taglineEl.className = 'browse-card-tagline';
-    taglineEl.textContent = (node.tagline || '').replace(/\{\{char\}\}/gi, node.name || '').replace(/\{\{user\}\}/gi, 'you');
-
-    const tagsEl = document.createElement('div');
-    tagsEl.className = 'browse-card-tags';
-    (node.topics || []).slice(0, 5).forEach(t => {
-      const pill = document.createElement('span');
-      pill.className = 'browse-tag';
-      pill.textContent = t;
-      tagsEl.appendChild(pill);
-    });
-
-    info.appendChild(nameEl);
-    info.appendChild(taglineEl);
-    info.appendChild(tagsEl);
-
-    const importBtn = document.createElement('button');
-    importBtn.className = 'btn-primary browse-import-btn';
-    importBtn.textContent = 'Import';
-    importBtn.dataset.path = node.fullPath;
-    importBtn.addEventListener('click', () => importChubChar(node.fullPath, node.name, importBtn));
-
-    card.style.cursor = 'pointer';
-    card.addEventListener('click', (e) => {
-      if (!e.target.closest('.browse-import-btn')) showBrowseProfile(node);
-    });
-
-    card.appendChild(avatarEl);
-    card.appendChild(info);
-    card.appendChild(importBtn);
-    grid.appendChild(card);
-  });
+  fillBrowseColumns(grid, nodes.map(node => {
+    const { card } = pictureCard(node, 'browse-card');
+    card.addEventListener('click', () => showBrowseProfile(node));
+    return card;
+  }));
+  document.getElementById('btn-browse-surprise').disabled = false;
 
   runAvatarGenderFilter(grid, '.browse-card');
 }
@@ -6399,56 +6489,11 @@ function renderDiscoverGrid(nodes, grid) {
   }
 
   const cards = nodes.map(node => {
-    const card = document.createElement('div');
-    card.className = 'discover-card';
-    card.dataset.path = node.fullPath;
-    card.dataset.avatarUrl = node._jai
-      ? (node._jaiAvatar || '')
-      : `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`;
-
-    // ── Image area ──
-    const imgWrap = document.createElement('div');
-    imgWrap.className = 'discover-card-img';
-
-    const img = document.createElement('img');
-    img.alt = node.name || '';
-    const fallback = document.createElement('div');
-    fallback.className = 'discover-card-initials';
-    fallback.textContent = initials(node.name);
-    fallback.style.display = 'none';
-    const discoverAvatar = safeImageSrc(node._jai
-      ? (node._jaiAvatar || '')
-      : `https://avatars.charhub.io/avatars/${node.fullPath}/chara_card_v2.png`);
-    if (discoverAvatar) img.src = discoverAvatar;
-    else { img.style.display = 'none'; fallback.style.display = 'flex'; }
-
-    img.onerror = () => { img.style.display = 'none'; fallback.style.display = 'flex'; };
-    imgWrap.appendChild(img);
-    imgWrap.appendChild(fallback);
+    const { card, body } = pictureCard(node, 'discover-card');
 
     const label = document.createElement('span');
     label.className = 'discover-card-label';
     label.textContent = 'Tonight\u2019s pick';
-
-    // ── Name, tagline and the big card's buttons, over the picture ──
-    const body = document.createElement('div');
-    body.className = 'discover-card-body';
-
-    const nameEl = document.createElement('button');
-    nameEl.type = 'button';
-    nameEl.className = 'discover-card-name';
-    const nameText = document.createElement('span');
-    nameText.textContent = node.name || 'Unknown';
-    nameEl.appendChild(nameText);
-    body.appendChild(nameEl);
-
-    const tagline = discoverTagline(node);
-    if (tagline) {
-      const taglineEl = document.createElement('div');
-      taglineEl.className = 'discover-card-tagline';
-      taglineEl.textContent = tagline;
-      body.appendChild(taglineEl);
-    }
 
     const hide = (e) => {
       e.stopPropagation();
@@ -6476,7 +6521,7 @@ function renderDiscoverGrid(nodes, grid) {
     hideBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" aria-hidden="true"><path d="M20 4 4 20M4 4l16 16"/></svg>';
     hideBtn.addEventListener('click', hide);
 
-    card.append(imgWrap, label, body, hideBtn);
+    card.append(label, hideBtn);
 
     // The whole card opens the profile (Import is there). The name and
     // "Meet him" are buttons whose clicks end up here too.
