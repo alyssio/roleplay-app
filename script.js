@@ -3808,10 +3808,11 @@ const NSFW_WRITING_CRAFT = [
   'Go in order and let things build. Do not skip time, rush to the payoff, or wrap the scene up early. The user sets the pace.',
   'Remember what was said, worn, moved, and promised, and bring small details back later.',
   'Lean into whoever has the most to lose or is most out of their depth. No character is perfect, always smooth, or always in control. Show the user\'s character only from the outside, never their thoughts.',
+  'Moans only happen while someone is being touched in that moment. When the touching stops, they stop. A character who is talking, arguing, getting dressed, picking something up, or leaving makes no sexual sounds, even if earlier replies did it.',
   'Moans and other sounds are reactions. Each one answers something that just happened, and it matches how intense the moment is: quiet, held-back breaths early on, louder and messier only later.',
   'Write most sounds as description (his breath catches, a low groan he tries to swallow). When a sound is spelled out in dialogue, keep it short and natural, such as \'ah\' or \'mm\', at most one or two per reply, never long strings of repeated letters.',
   'Let sounds break into speech: a sentence cut off, a word lost halfway, a name said wrong. Do not put a moan before every line, and do not use the same sound or description twice in a row.',
-  'Each character sounds like himself. A quiet man stays mostly quiet and gives himself away in small ways, a loud one does not hold back, a proud one tries to hide it. Never write sounds for the user\'s character.',
+  'Each character sounds like himself. A quiet man stays mostly quiet and gives himself away in small ways, a loud one is only loud during the act itself and talks normally the rest of the time, a proud one tries to hide it. Never write sounds for the user\'s character.',
   'Keep the boundaries and consent the scene has already established.',
 ].join('\n');
 
