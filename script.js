@@ -3803,6 +3803,15 @@ const NSFW_WRITING_CRAFT = [
   'Ground the scene in why and how it is happening (tender, rough, desperate, forbidden, post-conflict) before mechanical action.',
   'Pair a physical action with a specific sensory or emotional reaction. Do not list movements. Keep who leads, who hesitates, who gets flustered, and the real relationship between these characters.',
   'Write dialogue the way these characters talk: simple tags, untagged quick exchanges, pauses, and subtext. Filter sensory detail through the character rather than generic flowery description.',
+  'Build the scene from who these people are: their job, habits, flaws, and what they want from each other. If it could happen between any two strangers, make it more specific.',
+  'Know why each person gives in, what it could cost them, and what changes between them afterward. Have a rough direction in mind, but never announce it, and change it when the user does something different.',
+  'Go in order and let things build. Do not skip time, rush to the payoff, or wrap the scene up early. The user sets the pace.',
+  'Remember what was said, worn, moved, and promised, and bring small details back later.',
+  'Lean into whoever has the most to lose or is most out of their depth. No character is perfect, always smooth, or always in control. Show the user\'s character only from the outside, never their thoughts.',
+  'Moans and other sounds are reactions. Each one answers something that just happened, and it matches how intense the moment is: quiet, held-back breaths early on, louder and messier only later.',
+  'Write most sounds as description (his breath catches, a low groan he tries to swallow). When a sound is spelled out in dialogue, keep it short and natural, such as \'ah\' or \'mm\', at most one or two per reply, never long strings of repeated letters.',
+  'Let sounds break into speech: a sentence cut off, a word lost halfway, a name said wrong. Do not put a moan before every line, and do not use the same sound or description twice in a row.',
+  'Each character sounds like himself. A quiet man stays mostly quiet and gives himself away in small ways, a loud one does not hold back, a proud one tries to hide it. Never write sounds for the user\'s character.',
   'Keep the boundaries and consent the scene has already established.',
 ].join('\n');
 
